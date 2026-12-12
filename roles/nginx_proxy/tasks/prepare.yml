@@ -1,0 +1,95 @@
+---
+- name: Require Ubuntu 24.04 with systemd and explicit proxy configuration
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == 'Ubuntu'
+      - ansible_facts.distribution_version == '24.04'
+      - ansible_facts.service_mgr == 'systemd'
+      - nginx_proxy_vhost_file is string and nginx_proxy_vhost_file is match('^[A-Za-z0-9][A-Za-z0-9_.-]*\Z')
+      - nginx_proxy_conf is sequence and nginx_proxy_conf is not string and nginx_proxy_conf is not mapping
+      - nginx_proxy_conf | length > 0
+      - nginx_proxy_upstreams is mapping and nginx_proxy_upstreams | length > 0
+      - nginx_proxy_health is mapping
+      - nginx_proxy_error_pages is boolean
+    fail_msg: 'Provide explicit nginx_proxy vhosts and upstreams on a dedicated Ubuntu 24.04/systemd host.'
+
+- name: Validate the common HTTP listener and health location
+  ansible.builtin.assert:
+    that:
+      - nginx_proxy_health.listen is integer
+      - nginx_proxy_health.listen >= 1 and nginx_proxy_health.listen <= 65535
+      - nginx_proxy_health.path is string and nginx_proxy_health.path is match('^/[A-Za-z0-9_/-]+\Z')
+
+- name: Validate named upstream definitions
+  ansible.builtin.assert:
+    that:
+      - item.key is string and item.key is match('^[a-zA-Z_][a-zA-Z0-9_]*\Z')
+      - item.value is mapping
+      - item.value.servers is sequence and item.value.servers is not string and item.value.servers is not mapping
+      - item.value.servers | length > 0
+  loop: '{{ nginx_proxy_upstreams | dict2items }}'
+  loop_control:
+    label: '{{ item.key }}'
+
+- name: Validate HTTP backend endpoints
+  ansible.builtin.assert:
+    that:
+      - item.1 is mapping
+      - item.1.address is string and item.1.address is match('^[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?\Z')
+      - item.1.port is integer and item.1.port >= 1 and item.1.port <= 65535
+  loop: "{{ nginx_proxy_upstreams | dict2items | subelements('value.servers') }}"
+  loop_control:
+    label: '{{ item.0.key }}'
+
+- name: Validate reverse-proxy vhosts
+  ansible.builtin.assert:
+    that:
+      - item is mapping
+      - item.server_name is sequence and item.server_name is not string and item.server_name is not mapping
+      - item.server_name | length > 0
+      - item.listen is integer and item.listen == nginx_proxy_health.listen
+      - item.locations is sequence and item.locations is not string and item.locations is not mapping
+      - item.locations | length > 0
+      - item.tls is not defined or item.tls is mapping
+  loop: '{{ nginx_proxy_conf }}'
+  loop_control:
+    label: proxy vhost
+
+- name: Validate exact DNS names (ASCII; use Punycode for IDNs)
+  ansible.builtin.assert:
+    that:
+      - item.1 is string
+      - item.1 is match('^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
+  loop: "{{ nginx_proxy_conf | subelements('server_name') }}"
+  loop_control:
+    label: '{{ item.1 }}'
+
+- name: Reject duplicate DNS names before native validation
+  ansible.builtin.assert:
+    that:
+      - _nginx_proxy_names | length == _nginx_proxy_names | unique | length
+  vars:
+    _nginx_proxy_names: "{{ nginx_proxy_conf | map(attribute='server_name') | flatten }}"
+
+- name: Validate TLS settings where configured
+  ansible.builtin.assert:
+    that:
+      - (item.tls.listen | default(443)) is integer
+      - (item.tls.listen | default(443)) >= 1 and (item.tls.listen | default(443)) <= 65535
+      - (item.tls.listen | default(443)) != nginx_proxy_health.listen
+      - (item.tls.redirect_http | default(false)) is boolean
+      - item.tls.certificate is string and item.tls.certificate is match('^/[a-zA-Z0-9_./-]+\Z')
+      - item.tls.certificate_key is string and item.tls.certificate_key is match('^/[a-zA-Z0-9_./-]+\Z')
+  loop: "{{ nginx_proxy_conf | selectattr('tls', 'defined') | list }}"
+  loop_control:
+    label: '{{ item.server_name | join(", ") }}'
+
+- name: Validate prefix locations and their named upstreams
+  ansible.builtin.assert:
+    that:
+      - item.1 is mapping
+      - item.1.location is string and item.1.location is match('^/[A-Za-z0-9_./~-]*\Z')
+      - item.1.upstream is string and item.1.upstream in nginx_proxy_upstreams
+  loop: "{{ nginx_proxy_conf | subelements('locations') }}"
+  loop_control:
+    label: '{{ item.0.server_name | join(", ") }}'

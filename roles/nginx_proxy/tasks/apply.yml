@@ -1,0 +1,26 @@
+---
+- name: Install nginx without starting the package's default site
+  ansible.builtin.apt:
+    name: nginx
+    state: present
+    update_cache: true
+    cache_valid_time: '{{ nginx_proxy_apt_cache_valid_time }}'
+    policy_rc_d: 101
+
+- name: Install the complete proxy configuration after native validation
+  ansible.builtin.template:
+    src: nginx.conf.j2
+    dest: /etc/nginx/nginx.conf
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+    validate: /usr/sbin/nginx -t -c %s
+  notify: nginx_proxy configuration changed
+
+- name: Enable and start nginx
+  ansible.builtin.systemd_service:
+    name: nginx
+    enabled: true
+    state: started
+  when: not ansible_check_mode

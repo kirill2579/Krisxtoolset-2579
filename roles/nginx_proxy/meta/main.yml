@@ -1,0 +1,12 @@
+---
+dependencies: []
+galaxy_info:
+  role_name: nginx_proxy
+  namespace: krisx
+  author: KrisX
+  description: Install and manage a dedicated HTTP reverse proxy
+  license: MIT
+  min_ansible_version: '2.19'
+  platforms:
+    - name: Ubuntu
+      versions: ['noble']

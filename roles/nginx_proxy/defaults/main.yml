@@ -1,0 +1,9 @@
+---
+nginx_proxy_vhost_file: ''
+nginx_proxy_conf: []
+nginx_proxy_upstreams: {}
+nginx_proxy_health:
+  listen: 80
+  path: /health
+nginx_proxy_error_pages: true
+nginx_proxy_apt_cache_valid_time: 3600

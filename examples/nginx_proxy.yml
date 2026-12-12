@@ -1,0 +1,23 @@
+---
+- name: Configure a dedicated reverse proxy
+  hosts: nginx_hosts
+  gather_facts: true
+  become: true
+  vars:
+    nginx_proxy_vhost_file: example
+    nginx_proxy_health:
+      listen: 80
+      path: /health
+    nginx_proxy_upstreams:
+      example_http:
+        servers:
+          - { address: '192.0.2.11', port: 80 }
+          - { address: '192.0.2.12', port: 80 }
+    nginx_proxy_conf:
+      - server_name: [example.test]
+        listen: 80
+        locations:
+          - location: /
+            upstream: example_http
+  roles:
+    - role: krisx.ops.nginx_proxy

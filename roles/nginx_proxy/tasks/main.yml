@@ -1,0 +1,8 @@
+---
+- name: Validate proxy configuration before changing the host
+  ansible.builtin.import_tasks: prepare.yml
+  tags: [nginx_proxy]
+
+- name: Install and configure the dedicated nginx proxy
+  ansible.builtin.import_tasks: apply.yml
+  tags: [nginx_proxy]

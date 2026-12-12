@@ -1,0 +1,115 @@
+# {{ ansible_managed }}
+# Dedicated reverse proxy: {{ nginx_proxy_vhost_file }}
+user www-data;
+worker_processes auto;
+pid /run/nginx.pid;
+error_log /var/log/nginx/error.log warn;
+
+events {
+  worker_connections 1024;
+}
+
+{% set statuses = {502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout'} %}
+{% macro routes(server) %}
+{% if nginx_proxy_error_pages %}
+    error_page 502 @proxy_error_502;
+    error_page 503 @proxy_error_503;
+    error_page 504 @proxy_error_504;
+{% for code, title in statuses.items() %}
+    location @proxy_error_{{ code }} {
+      default_type text/html;
+      add_header Cache-Control "no-store" always;
+      return {{ code }} '<!doctype html><html lang="en"><meta charset="utf-8"><title>{{ code }} {{ title }}</title><h1>{{ code }} {{ title }}</h1><p>Please try again shortly.</p></html>';
+    }
+{% endfor %}
+{% endif %}
+{% for route in server.locations %}
+    location {{ route.location }} {
+      proxy_pass http://{{ route.upstream }};
+    }
+{% endfor %}
+{% endmacro %}
+http {
+  server_tokens off;
+  access_log /var/log/nginx/access.log;
+  proxy_http_version 1.1;
+  proxy_connect_timeout 5s;
+  proxy_send_timeout 60s;
+  proxy_read_timeout 60s;
+  proxy_intercept_errors off;
+
+  # Replace forwarding headers at the proxy trust boundary.
+  proxy_set_header Host $host;
+  proxy_set_header Connection "";
+  proxy_set_header Forwarded "";
+  proxy_set_header X-Real-IP $remote_addr;
+  proxy_set_header X-Forwarded-For $remote_addr;
+  proxy_set_header X-Forwarded-Host $host;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_set_header X-Forwarded-Port $server_port;
+
+{% for name, upstream in nginx_proxy_upstreams | dictsort %}
+  upstream {{ name }} {
+{% for endpoint in upstream.servers %}
+    server {{ endpoint.address }}:{{ endpoint.port }};
+{% endfor %}
+    keepalive 16;
+  }
+{% endfor %}
+
+  server {
+    listen {{ nginx_proxy_health.listen }} default_server;
+    server_name _;
+    location = {{ nginx_proxy_health.path }} {
+      access_log off;
+      default_type text/plain;
+      return 200 "ok\n";
+    }
+    location / {
+      return 404;
+    }
+  }
+
+{% set tls_ports = nginx_proxy_conf | selectattr('tls', 'defined') | map(attribute='tls') | map(attribute='listen', default=443) | unique | sort %}
+{% if tls_ports | length %}
+  ssl_protocols TLSv1.2 TLSv1.3;
+{% for port in tls_ports %}
+  server {
+    listen {{ port }} ssl default_server;
+    server_name _;
+    ssl_reject_handshake on;
+  }
+{% endfor %}
+{% endif %}
+
+{% for server in nginx_proxy_conf %}
+  server {
+    listen {{ server.listen }};
+    server_name {{ server.server_name | join(' ') }};
+    location = {{ nginx_proxy_health.path }} {
+      access_log off;
+      default_type text/plain;
+      return 200 "ok\n";
+    }
+{% if server.tls is defined and server.tls.redirect_http | default(false) %}
+{% set tls_port = server.tls.listen | default(443) %}
+    location / {
+      return 308 https://$host{% if tls_port != 443 %}:{{ tls_port }}{% endif %}$request_uri;
+    }
+{% else %}
+{{ routes(server) | trim | indent(4, true) }}
+{% endif %}
+  }
+
+{% if server.tls is defined %}
+  server {
+    listen {{ server.tls.listen | default(443) }} ssl;
+    server_name {{ server.server_name | join(' ') }};
+    ssl_certificate {{ server.tls.certificate }};
+    ssl_certificate_key {{ server.tls.certificate_key }};
+{{ routes(server) | trim | indent(4, true) }}
+  }
+
+{% endif %}
+{% endfor %}
+}
