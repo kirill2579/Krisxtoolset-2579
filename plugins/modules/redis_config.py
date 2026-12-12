@@ -2,6 +2,7 @@
 """Structural native Redis config writer; no candidate processes or service management."""
 import grp
 import hashlib
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -19,7 +20,7 @@ description:
   - Does not start Redis; the calling role handles service activation and recovery.
 options:
   settings:
-    description: Mapping with loopback bind addresses, port and explicitly selected native directives.
+    description: Mapping with bind addresses, port, native directives and optional private plaintext opt-in.
     type: dict
     required: true
   adopt_existing_config:
@@ -65,14 +66,70 @@ def arguments(name, value):
     return tokens
 
 
+LOOPBACK_BINDS = frozenset(('127.0.0.1', '::1'))
+PRIVATE_IPV4 = tuple(ipaddress.IPv4Network(cidr) for cidr in
+                     ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'))
+
+
+def private_ipv4(value):
+    try:
+        address = ipaddress.IPv4Address(value)
+    except (ipaddress.AddressValueError, TypeError):
+        return False
+    return any(address in network for network in PRIVATE_IPV4)
+
+
+def validate_private_acl(config):
+    """Keep plaintext listeners explicitly authenticated and protected."""
+    normalized = {key.lower(): value for key, value in config.items()}
+    if len(normalized) != len(config):
+        raise ValueError('Private Redis bind requires unique directive names regardless of case')
+    if {'aclfile', 'requirepass'} & normalized.keys():
+        raise ValueError('Private Redis bind requires inline named ACL users, not aclfile or requirepass')
+    if arguments('protected-mode', normalized.get('protected-mode', 'yes')) != ['yes']:
+        raise ValueError('Private Redis bind requires protected-mode yes')
+    users = normalized.get('user')
+    if not isinstance(users, list) or not users:
+        raise ValueError('Private Redis bind requires redis_config.user with default off and a password hash')
+    seen = set()
+    enabled = 0
+    for entry in users:
+        tokens = arguments('user', entry)
+        if len(tokens) < 2 or tokens[0] in seen:
+            raise ValueError('Private Redis bind requires unique inline ACL usernames')
+        name, rules = tokens[0], tokens[1:]
+        seen.add(name)
+        if name == 'default':
+            if rules != ['off']:
+                raise ValueError('Private Redis bind requires an exact default off ACL entry')
+            continue
+        if (rules[0] not in ('on', 'off')
+                or any(rule.lower() in ('on', 'off', 'nopass', 'resetpass', 'reset') for rule in rules[1:])
+                or any(rule.startswith(('>', '<', '!')) for rule in rules)):
+            raise ValueError('Private Redis bind ACL entries require explicit on/off and hashed passwords only')
+        if rules[0] == 'on':
+            if not any(re.fullmatch(r'#[0-9a-f]{64}', rule) for rule in rules[1:]):
+                raise ValueError('Every enabled private Redis ACL user needs a SHA-256 password hash')
+            enabled += 1
+    if 'default' not in seen or not enabled:
+        raise ValueError('Private Redis bind requires default off and at least one enabled named ACL user')
+    return normalized
+
+
 def render(settings):
     """Validate the standalone contract before rendering a complete config."""
-    if set(settings) - {'bind', 'port', 'config'}:
+    if set(settings) - {'bind', 'port', 'config', 'allow_plaintext_private_bind'}:
         raise ValueError('Removed Redis settings: use the native redis_config dictionary')
+    allow_private = settings.get('allow_plaintext_private_bind', False)
+    if not isinstance(allow_private, bool):
+        raise ValueError('redis_allow_plaintext_private_bind must be boolean')
     binds = settings['bind']
-    if (not isinstance(binds, list) or not binds or len(set(map(str, binds))) != len(binds)
-            or any(value not in ('127.0.0.1', '::1') for value in binds)):
-        raise ValueError('redis_bind must be a nonempty unique list of loopback addresses')
+    if (not isinstance(binds, list) or not binds or not all(isinstance(value, str) for value in binds)
+            or len(set(binds)) != len(binds)):
+        raise ValueError('redis_bind must be a nonempty unique list of addresses')
+    private_binds = [value for value in binds if value not in LOOPBACK_BINDS]
+    if private_binds and (not allow_private or not all(private_ipv4(value) for value in private_binds)):
+        raise ValueError('redis_bind permits only loopback or explicit RFC1918 IPv4 with private plaintext opt-in')
     port = settings['port']
     if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
         raise ValueError('redis_port must be an integer from 1 to 65535')
@@ -86,11 +143,14 @@ def render(settings):
             raise ValueError('redis_config directive ' + name + ' is role-owned; use redis_bind/redis_port for networking')
         if name.lower() == 'include':
             raise ValueError('redis_config include is unsupported because imported files can override role-owned settings; put directives directly in redis_config')
+    private_config = validate_private_acl(config) if private_binds else {}
     lines = [MARKER.rstrip(), 'bind ' + ' '.join(binds), f'port {port}',
              'daemonize no', 'supervised systemd', 'pidfile /run/redis/redis-server.pid',
              'logfile /var/log/redis/redis-server.log', 'dir /var/lib/redis',
              'dbfilename dump.rdb', 'appendfilename "appendonly.aof"',
              'appenddirname "appendonlydir"']
+    if private_binds and 'protected-mode' not in private_config:
+        lines.append('protected-mode yes')
     for name, value in config.items():
         values = value if isinstance(value, list) else [value]
         if not values or (name.lower() == 'requirepass' and isinstance(value, list)):

@@ -20,6 +20,7 @@
       - ansible_facts.distribution_version == '24.04'
       - ansible_facts.service_mgr == 'systemd'
       - redis_service_enabled is boolean
+      - redis_allow_plaintext_private_bind is boolean
       - redis_adopt_existing_config is boolean
       - redis_lxc_disable_private_users is boolean
     fail_msg: redis requires Ubuntu 24.04/systemd, installed distro Redis and boolean service/adoption policy.
@@ -91,6 +92,7 @@
       krisx.ops.redis_config:
         settings:
           bind: '{{ redis_bind }}'
+          allow_plaintext_private_bind: '{{ redis_allow_plaintext_private_bind }}'
           port: '{{ redis_port }}'
           config: '{{ redis_config }}'
         adopt_existing_config: '{{ redis_adopt_existing_config }}'

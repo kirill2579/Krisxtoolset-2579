@@ -1,5 +1,7 @@
 ---
 redis_bind: ['127.0.0.1']
+# Explicit exception for trusted private IPv4 networks with named ACL users.
+redis_allow_plaintext_private_bind: false
 redis_port: 6379
 # Native Redis directives; see README for defaults and standalone safety bounds.
 redis_config: {}

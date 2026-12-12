@@ -15,9 +15,8 @@ DNS, force renewal, or remove certificates.
        nginx_proxy_acme_webroot: /var/lib/nginx-proxy-acme
 
 2. Check public DNS for every requested name, including any AAAA records.
-   Public TCP/80 must reach this proxy's local challenge location. Behind
-   Timeweb keep TCP/80 forwarding and, for TLS termination on this proxy,
-   configure TCP passthrough on 443. The load-balancer health check is separate.
+   Public TCP/80 must reach this proxy's local challenge location. Behind a load balancer, keep
+   TCP/80 forwarding and use TCP passthrough on 443 if this proxy terminates TLS. The load-balancer health check is separate.
 
 3. Apply krisx.ops.nginx_proxy_acme with facts and become. For example:
 

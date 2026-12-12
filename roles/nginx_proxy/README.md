@@ -24,8 +24,8 @@ Optional TLS on a vhost (certificate and key must already exist):
 HTTP redirects do not affect the exact health path (default /health).
 The default HTTP vhost also returns 200 on that path and 404 elsewhere.
 The health endpoint checks Nginx only. Test the application vhost separately
-with the correct Host over HTTP or with SNI over HTTPS. For a Timeweb load
-balancer terminating TLS at Nginx, use TCP passthrough on port 443. This
+with the correct Host over HTTP or with SNI over HTTPS. If a load balancer fronts
+Nginx and Nginx terminates TLS, use TCP passthrough on port 443. This
 role does not issue certificates, change firewalls or configure PHP-FPM.
 
 nginx_proxy_error_pages (default true) returns simple branded-neutral HTML
