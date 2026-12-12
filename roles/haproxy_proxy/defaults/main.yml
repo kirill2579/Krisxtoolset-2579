@@ -1,0 +1,11 @@
+---
+haproxy_proxy_frontend:
+  address: 127.0.0.1
+  port: 8080
+  health_path: /health
+haproxy_proxy_upstreams: {}
+haproxy_proxy_conf: []
+haproxy_proxy_timeouts: {}
+haproxy_proxy_header_acls: {}
+haproxy_proxy_log_format: null
+haproxy_proxy_apt_cache_valid_time: 3600

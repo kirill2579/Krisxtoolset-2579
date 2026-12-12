@@ -47,3 +47,44 @@ this Nginx. Use [nginx_proxy_acme](../nginx_proxy_acme/README.md) to issue
 and renew a certificate, then configure the vhost TLS paths. Keep the
 webroot enabled when enabling redirects: the exact challenge location
 takes precedence over the ordinary HTTP redirect and is served locally.
+
+## Optional proxy policies
+
+- Define named access log formats with `nginx_proxy_log_formats`. Entries have a
+  single-line `format` and optional `escape: json` (default `default`). Select one
+  on a vhost with `access_log: {format: upstream_json}`. The file remains
+  `/var/log/nginx/access.log`. Prefer logging method, status and timings rather
+  than credential-bearing headers or query strings.
+- Set `nginx_proxy_timeouts` and optionally override individual `connect`, `send`
+  or `read` values under `timeouts` on a vhost or a proxied prefix location.
+  Durations use positive integers with `ms`, `s`, `m`, or `h`. Connect is capped
+  at 75s, others at 1h. Send and read limit pauses between I/O operations,
+  not the total request duration. Existing defaults remain 5s/60s/60s.
+- Use `nginx_proxy_response_headers` globally or `response_headers` on a vhost or
+  proxied prefix location. The most specific whole block wins, with no merging.
+  `hide: [X-Powered-By, X-App-Node]` strips both upstream response headers from
+  every response. Adding `allow_by_acl: ops` reveals both only to that named
+  group. An empty block removes the inherited role policy, not Nginx defaults.
+  ACLs are named lists of IPv4/IPv6 addresses or canonical CIDRs under
+  `nginx_proxy_header_acls`. They match the direct Nginx peer, never the
+  request's `X-Forwarded-For`. Do not whitelist the load balancer address when
+  it represents multiple users. Use only custom diagnostic X-* headers for ACL
+  exceptions; do not use this feature to relay security, protocol or
+  Nginx-owned headers. This is response header filtering, not access control
+  for the request or control over internal Nginx processing of upstream headers.
+
+## Maintenance (per vhost)
+
+    maintenance:
+      mode: html       # html, json, or 'off' (default)
+      retry_after: 30  # seconds, 1–86400
+
+Both modes return 503, Retry-After and Cache-Control: no-store without
+contacting an upstream. HTML includes a retry button and refreshes on the
+same interval. JSON has the fields `error`, `message` and `retry_after`.
+Maintenance takes precedence over route proxying and the HTTP-to-HTTPS
+redirect on the selected vhost, so HTTP and HTTPS both return the chosen
+representation. The local health check remains 200 (including on HTTPS
+while maintenance is enabled), and HTTP-01 ACME stays reachable. Preserve the
+upstream definitions and routes so setting the mode to `'off'` restores normal
+proxying at the next role run.

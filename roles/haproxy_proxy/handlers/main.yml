@@ -1,0 +1,7 @@
+---
+- name: Reload HAProxy on configuration change
+  ansible.builtin.systemd_service:
+    name: haproxy
+    state: reloaded
+  listen: haproxy_proxy configuration changed
+  when: not ansible_check_mode

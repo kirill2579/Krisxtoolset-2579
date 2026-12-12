@@ -1,0 +1,43 @@
+---
+- name: Require Ubuntu 24.04 and systemd
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == 'Ubuntu'
+      - ansible_facts.distribution_version == '24.04'
+      - ansible_facts.service_mgr == 'systemd'
+      - haproxy_proxy_apt_cache_valid_time is integer
+      - haproxy_proxy_apt_cache_valid_time >= 0
+    fail_msg: Use a dedicated Ubuntu 24.04/systemd proxy host.
+
+- name: Validate listeners, vhosts and active upstream checks
+  ansible.builtin.set_fact:
+    _haproxy_proxy_plan: >-
+      {{ haproxy_proxy_frontend | krisx.ops.haproxy_proxy_plan(
+         haproxy_proxy_upstreams, haproxy_proxy_conf, haproxy_proxy_timeouts,
+         haproxy_proxy_header_acls, haproxy_proxy_log_format) }}
+
+- name: Install HAProxy without starting the distribution configuration
+  ansible.builtin.apt:
+    name: haproxy
+    state: present
+    update_cache: true
+    cache_valid_time: '{{ haproxy_proxy_apt_cache_valid_time }}'
+    policy_rc_d: 101
+
+- name: Install HAProxy configuration after native validation
+  ansible.builtin.template:
+    src: haproxy.cfg.j2
+    dest: /etc/haproxy/haproxy.cfg
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+    validate: '/usr/sbin/haproxy -c -f %s'
+  notify: haproxy_proxy configuration changed
+
+- name: Enable and start HAProxy
+  ansible.builtin.systemd_service:
+    name: haproxy
+    enabled: true
+    state: started
+  when: not ansible_check_mode

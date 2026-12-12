@@ -1,0 +1,33 @@
+---
+- name: Configure a dedicated HAProxy reverse proxy
+  hosts: haproxy_hosts
+  gather_facts: true
+  become: true
+  vars:
+    haproxy_proxy_frontend:
+      address: 127.0.0.1
+      port: 8080
+      health_path: /health
+    haproxy_proxy_upstreams:
+      app:
+        servers:
+          - {address: '192.0.2.11', port: 80}
+          - {address: '192.0.2.12', port: 80}
+        health_check:
+          path: /ready
+          host: app.example.test
+          expected_statuses: [200, 204]
+          interval: 3s
+          fall: 3
+          rise: 2
+    haproxy_proxy_conf:
+      - server_name: [app.example.test]
+        upstream: app
+        maintenance: {mode: 'off', retry_after: 30}
+        response_headers:
+          hide: [X-Powered-By]
+      - server_name: [api.example.test]
+        upstream: app
+        maintenance: {mode: json, retry_after: 30}
+  roles:
+    - role: krisx.ops.haproxy_proxy

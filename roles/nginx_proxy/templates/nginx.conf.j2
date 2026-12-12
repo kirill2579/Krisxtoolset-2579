@@ -21,6 +21,32 @@ events {
     }
 {% endif %}
 {% endmacro %}
+{% macro health() %}
+    location = {{ nginx_proxy_health.path }} {
+      access_log off;
+      default_type text/plain;
+      return 200 "ok\n";
+    }
+{% endmacro %}
+{% macro maintenance(server) %}
+    location / {
+      add_header Retry-After {{ server.maintenance.retry_after }} always;
+      add_header Cache-Control "no-store" always;
+{% if server.maintenance.mode == 'json' %}
+      default_type application/json;
+      return 503 '{"error":"maintenance","message":"Service temporarily unavailable","retry_after":{{ server.maintenance.retry_after }}}';
+{% else %}
+      default_type text/html;
+      charset utf-8;
+      return 503 '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="{{ server.maintenance.retry_after }}"><title>Maintenance in Progress</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f3f4f6;color:#1f2937;font:1rem system-ui}main{margin:1rem;padding:2.5rem;text-align:center;background:white;border-radius:1rem;box-shadow:0 10px 30px #0002}strong{background:#fee2e2;color:#991b1b;padding:.4rem .8rem;border-radius:2rem}button{border:0;border-radius:.5rem;padding:.7rem 1.3rem;color:white;background:#1d4ed8;cursor:pointer}</style></head><body><main><strong>503 Service Unavailable</strong><h1>Maintenance in Progress</h1><p>Please try again shortly.</p><form method="get"><button>Try Again</button></form></main></body></html>';
+{% endif %}
+    }
+{% endmacro %}
+{% macro access_log(server) %}
+{% if server.access_log %}
+    access_log /var/log/nginx/access.log {{ server.access_log }};
+{% endif %}
+{% endmacro %}
 {% macro routes(server) %}
 {% if nginx_proxy_error_pages %}
     error_page 502 @proxy_error_502;
@@ -37,16 +63,28 @@ events {
 {% for route in server.locations %}
     location {{ route.location }} {
       proxy_pass http://{{ route.upstream }};
+{% for key, value in route.timeouts.items() %}
+      proxy_{{ key }}_timeout {{ value }};
+{% endfor %}
+{% for header in route.response_headers %}
+      proxy_hide_header {{ header.name }};
+{% if header.variable %}
+      add_header {{ header.name }} ${{ header.variable }} always;
+{% endif %}
+{% endfor %}
     }
 {% endfor %}
 {% endmacro %}
 http {
   server_tokens off;
+{% for name, format in _nginx_proxy_plan.log_formats | dictsort %}
+  log_format {{ name }} escape={{ format.escape }} {{ format.quoted }};
+{% endfor %}
   access_log /var/log/nginx/access.log;
   proxy_http_version 1.1;
-  proxy_connect_timeout 5s;
-  proxy_send_timeout 60s;
-  proxy_read_timeout 60s;
+{% for key, value in _nginx_proxy_plan.timeouts.items() %}
+  proxy_{{ key }}_timeout {{ value }};
+{% endfor %}
   proxy_intercept_errors off;
 
   # Replace forwarding headers at the proxy trust boundary.
@@ -58,6 +96,21 @@ http {
   proxy_set_header X-Forwarded-Host $host;
   proxy_set_header X-Forwarded-Proto $scheme;
   proxy_set_header X-Forwarded-Port $server_port;
+
+{% for acl, networks in _nginx_proxy_plan.acls | dictsort %}
+  geo $remote_addr $nginx_proxy_acl_{{ acl }} {
+    default 0;
+{% for network in networks %}
+    {{ network }} 1;
+{% endfor %}
+  }
+{% endfor %}
+{% for header in _nginx_proxy_plan.header_maps %}
+  map $nginx_proxy_acl_{{ header.acl }} ${{ header.variable }} {
+    default "";
+    1 $upstream_http_{{ header.header }};
+  }
+{% endfor %}
 
 {% for name, upstream in nginx_proxy_upstreams | dictsort %}
   upstream {{ name }} {
@@ -94,17 +147,16 @@ http {
 {% endfor %}
 {% endif %}
 
-{% for server in nginx_proxy_conf %}
+{% for server in _nginx_proxy_plan.servers %}
   server {
     listen {{ server.listen }};
     server_name {{ server.server_name | join(' ') }};
+{{ access_log(server) }}
 {{ acme_challenge() }}
-    location = {{ nginx_proxy_health.path }} {
-      access_log off;
-      default_type text/plain;
-      return 200 "ok\n";
-    }
-{% if server.tls is defined and server.tls.redirect_http | default(false) %}
+{{ health() }}
+{% if server.maintenance.mode != 'off' %}
+{{ maintenance(server) }}
+{% elif server.tls is defined and server.tls.redirect_http | default(false) %}
 {% set tls_port = server.tls.listen | default(443) %}
     location / {
       return 308 https://$host{% if tls_port != 443 %}:{{ tls_port }}{% endif %}$request_uri;
@@ -120,7 +172,13 @@ http {
     server_name {{ server.server_name | join(' ') }};
     ssl_certificate {{ server.tls.certificate }};
     ssl_certificate_key {{ server.tls.certificate_key }};
+{{ access_log(server) }}
+{% if server.maintenance.mode != 'off' %}
+{{ health() }}
+{{ maintenance(server) }}
+{% else %}
 {{ routes(server) | trim | indent(4, true) }}
+{% endif %}
   }
 
 {% endif %}

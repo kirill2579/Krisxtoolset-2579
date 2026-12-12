@@ -8,6 +8,18 @@
     nginx_proxy_health:
       listen: 80
       path: /health
+    nginx_proxy_log_formats:
+      upstream_json:
+        escape: json
+        format: >-
+          {"host":"$host","status":$status,"rt":$request_time,
+          "upstream":"$upstream_addr","upstream_status":"$upstream_status"}
+    nginx_proxy_timeouts: {connect: 3s, send: 30s, read: 30s}
+    nginx_proxy_header_acls:
+      ops: ['192.0.2.100/32']
+    nginx_proxy_response_headers:
+      hide: [X-App-Node, X-Powered-By]
+      allow_by_acl: ops
     nginx_proxy_upstreams:
       example_http:
         servers:
@@ -16,6 +28,8 @@
     nginx_proxy_conf:
       - server_name: [example.test]
         listen: 80
+        access_log: {format: upstream_json}
+        maintenance: {mode: 'off', retry_after: 30}  # html or json to enable
         locations:
           - location: /
             upstream: example_http

@@ -9,3 +9,7 @@ nginx_proxy_error_pages: true
 nginx_proxy_apt_cache_valid_time: 3600
 # Empty disables the HTTP-01 challenge location.
 nginx_proxy_acme_webroot: ''
+nginx_proxy_log_formats: {}
+nginx_proxy_timeouts: {}
+nginx_proxy_header_acls: {}
+nginx_proxy_response_headers: {}

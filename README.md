@@ -14,6 +14,7 @@ managed Linux hosts with Python and the privileges needed by each role.
 | `krisx.ops.nginx` | Install and configure nginx on APT-based Linux. Supply `nginx_vhost_file` and `nginx_conf` explicitly. |
 | `krisx.ops.nginx_proxy` | Dedicated HTTP reverse proxy on Ubuntu 24.04 with named upstreams, optional TLS, and proxy error pages. See the [role guide](roles/nginx_proxy/README.md). |
 | `krisx.ops.nginx_proxy_acme` | Issue and renew Let's Encrypt certificates for a dedicated Nginx proxy using HTTP-01. See the [role guide](roles/nginx_proxy_acme/README.md). |
+| `krisx.ops.haproxy_proxy` | Dedicated HAProxy on Ubuntu 24.04 with active HTTP upstream checks, per-vhost maintenance and optional TLS. See the [role guide](roles/haproxy_proxy/README.md). |
 | `krisx.ops.postgres` | Explicit PostgreSQL 18 lifecycle on Ubuntu 24.04 with systemd. Default action validates without changes. See the [role guide](roles/postgres/README.md). |
 | `krisx.ops.postgres_config` | Tune an existing distro PostgreSQL cluster. Reload by default; does not install, initialize or start PostgreSQL. See the [role guide](roles/postgres_config/README.md). |
 | `krisx.ops.postgres_admin` | SQL administration for an existing PostgreSQL cluster, including distro `18/main`. Does not install, bootstrap or manage replication. See the [role guide](roles/postgres_admin/README.md). |
@@ -28,7 +29,7 @@ Run these commands from the repository root:
 
 ```sh
 ansible-galaxy collection build
-ansible-galaxy collection install ./krisx-ops-0.1.7.tar.gz
+ansible-galaxy collection install ./krisx-ops-0.1.8.tar.gz
 ```
 
 Ansible installs the declared `ansible.posix`, `community.general` and
