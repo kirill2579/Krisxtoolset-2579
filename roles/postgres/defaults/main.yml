@@ -1,0 +1,38 @@
+---
+postgres_action: validate
+postgres_version: '18'
+postgres_topology: {}
+# Only this standalone, role-owned cluster is managed. Existing distro clusters are untouched.
+postgres_data_dir: /var/lib/postgresql/18/krisx
+postgres_config_dir: /etc/postgresql/18/krisx
+postgres_port: 5432
+postgres_service: postgres-krisx
+postgres_config:
+  listen_addresses: localhost
+  wal_level: replica
+  hot_standby: true
+  max_wal_senders: 10
+  max_replication_slots: 8
+  max_slot_wal_keep_size: 4GB
+  password_encryption: scram-sha-256
+  synchronous_standby_names: ''
+postgres_hba: []
+postgres_tls_enabled: false
+postgres_tls_cert_file: ''
+postgres_tls_key_file: ''
+postgres_tls_ca_file: ''
+postgres_replication_user: krisx_replication
+postgres_replication_password: ''
+postgres_superuser_password: ''
+# Explicit opt-in: configure official PGDG and disable automatic distro cluster creation.
+postgres_manage_pgdg: false
+postgres_repository_uri: https://apt.postgresql.org/pub/repos/apt
+postgres_package_name: postgresql-18
+postgres_expected_system_identifier: ''
+postgres_users: []
+postgres_memberships: []
+postgres_databases: []
+postgres_schemas: []
+postgres_grants: []
+postgres_default_privileges: []
+

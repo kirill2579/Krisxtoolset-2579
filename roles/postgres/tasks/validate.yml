@@ -1,0 +1,63 @@
+---
+- name: Validate supported platform and operation
+  ansible.builtin.assert:
+    that:
+      - ansible_distribution == 'Ubuntu'
+      - ansible_distribution_version == '24.04'
+      - ansible_service_mgr == 'systemd'
+      - postgres_version | string == '18'
+      - postgres_action in ['validate', 'install', 'configure', 'configure_hba', 'bootstrap', 'status', 'admin']
+      - postgres_port | int >= 1024 and postgres_port | int <= 65535
+      - postgres_data_dir == '/var/lib/postgresql/18/krisx'
+      - postgres_config_dir == '/etc/postgresql/18/krisx'
+      - postgres_service == 'postgres-krisx'
+      - postgres_package_name == 'postgresql-18'
+      - postgres_replication_user is match('^[a-z_][a-z0-9_]{0,62}$')
+      - postgres_replication_user != 'postgres'
+      - not postgres_replication_user.startswith('pg_')
+    fail_msg: This candidate supports one standalone PostgreSQL 18 cluster on Ubuntu 24.04 with systemd.
+
+- name: Validate topology and safely typed configuration
+  ansible.builtin.set_fact:
+    _postgres_contract: '{{ postgres_topology | krisx.ops.postgres_contract(postgres_config, postgres_hba, hostvars.keys() | list, inventory_hostname, postgres_tls_enabled) }}'
+
+- name: Validate TLS file inputs
+  ansible.builtin.assert:
+    that:
+      - postgres_tls_cert_file is match('^/[^\r\n]+$')
+      - postgres_tls_key_file is match('^/[^\r\n]+$')
+      - postgres_tls_ca_file is match('^/[^\r\n]+$')
+  when: postgres_tls_enabled | bool
+
+- name: Require explicit existing-cluster identity for live operations
+  ansible.builtin.assert:
+    that: postgres_expected_system_identifier | string is match('^[0-9]+$')
+    fail_msg: Copy the independently verified system_identifier from status before configure, configure_hba or admin.
+  when: postgres_action in ['configure', 'configure_hba', 'admin']
+
+- name: Require explicit Vault passwords for initial bootstrap
+  ansible.builtin.assert:
+    that:
+      - postgres_replication_password | length >= 20
+      - postgres_superuser_password | length >= 20
+      - "'\n' not in postgres_replication_password and '\r' not in postgres_replication_password"
+    fail_msg: Supply stable Vault passwords; generation and delivery remain a separate pending decision.
+  no_log: true
+  when: postgres_action == 'bootstrap'
+
+- name: Reject simulated mutation paths that cannot establish live safety
+  ansible.builtin.assert:
+    that: not ansible_check_mode or postgres_action in ['validate', 'status']
+    fail_msg: Use postgres_action=validate for planning; mutation actions require real identity checks.
+
+- name: Record the nonsecret immutable replication transport contract
+  ansible.builtin.set_fact:
+    _postgres_transport:
+      primary_address: '{{ postgres_topology.primary_address }}'
+      port: '{{ postgres_port | int }}'
+      replication_user: '{{ postgres_replication_user }}'
+      tls: '{{ postgres_tls_enabled | bool }}'
+      tls_cert_file: '{{ postgres_tls_cert_file }}'
+      tls_key_file: '{{ postgres_tls_key_file }}'
+      tls_ca_file: '{{ postgres_tls_ca_file }}'
+

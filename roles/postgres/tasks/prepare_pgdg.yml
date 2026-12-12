@@ -1,0 +1,60 @@
+---
+- name: Validate the PGDG repository URI before host changes
+  ansible.builtin.assert:
+    that:
+      - postgres_repository_uri is string
+      - postgres_repository_uri == 'https://apt.postgresql.org/pub/repos/apt' or postgres_repository_uri is match('^mirror[+]file:/[A-Za-z0-9_./-]+[.]list\\Z')
+    fail_msg: 'postgres_repository_uri must be the official HTTPS URI or an absolute mirror+file URI ending in .list, without whitespace or credentials.'
+
+- name: Install repository prerequisites without starting services
+  ansible.builtin.apt:
+    name: [ca-certificates, postgresql-common]
+    state: present
+    update_cache: true
+    policy_rc_d: 101
+
+- name: Disable automatic creation of an unrelated Debian main cluster
+  ansible.builtin.lineinfile:
+    path: /etc/postgresql-common/createcluster.conf
+    regexp: '^\s*#?\s*create_main_cluster\s*='
+    line: create_main_cluster = false
+    create: false
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Create the scoped PGDG keyring directory
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Fetch the official PGDG signing key over verified HTTPS
+  ansible.builtin.get_url:
+    url: https://www.postgresql.org/media/keys/ACCC4CF8.asc
+    dest: /etc/apt/keyrings/postgres-krisx-pgdg.asc
+    owner: root
+    group: root
+    mode: '0644'
+    force: false
+
+- name: Configure the official Ubuntu Noble PGDG source with scoped trust
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/postgres-krisx-pgdg.sources
+    content: |
+      Types: deb
+      URIs: {{ postgres_repository_uri }}
+      Suites: noble-pgdg
+      Components: main
+      Signed-By: /etc/apt/keyrings/postgres-krisx-pgdg.asc
+    owner: root
+    group: root
+    mode: '0644'
+  register: _postgres_pgdg_source
+
+- name: Refresh APT metadata before checking the PG18 candidate
+  ansible.builtin.apt:
+    update_cache: true
+

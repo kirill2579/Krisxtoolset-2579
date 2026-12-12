@@ -1,0 +1,20 @@
+[Unit]
+Description=Krisxtoolset PostgreSQL 18 cluster
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=postgres
+Group=postgres
+RuntimeDirectory=postgres-krisx
+RuntimeDirectoryMode=0755
+ExecStart=/usr/lib/postgresql/18/bin/postgres -D {{ postgres_data_dir }} -c config_file={{ postgres_config_dir }}/postgresql.conf
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=mixed
+KillSignal=SIGINT
+TimeoutStopSec=300
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

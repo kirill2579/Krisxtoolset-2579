@@ -1,0 +1,1 @@
+{{ postgres_topology.primary_address | krisx.ops.postgres_pgpass }}:{{ postgres_port | int }}:replication:{{ postgres_replication_user | krisx.ops.postgres_pgpass }}:{{ postgres_replication_password | krisx.ops.postgres_pgpass }}

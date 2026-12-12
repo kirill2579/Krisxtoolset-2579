@@ -1,0 +1,9 @@
+---
+- name: Validate ACME settings before changing the host
+  ansible.builtin.import_tasks: validate.yml
+  tags: [nginx_proxy_acme]
+
+- name: Prepare Certbot and issue the requested certificate
+  ansible.builtin.import_tasks: issue.yml
+  when: not ansible_check_mode
+  tags: [nginx_proxy_acme]

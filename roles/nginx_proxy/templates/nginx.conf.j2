@@ -10,6 +10,17 @@ events {
 }
 
 {% set statuses = {502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout'} %}
+{% macro acme_challenge() %}
+{% if nginx_proxy_acme_webroot | default('') %}
+    location ^~ /.well-known/acme-challenge/ {
+      root {{ nginx_proxy_acme_webroot }};
+      default_type text/plain;
+      disable_symlinks on from=$document_root;
+      limit_except GET { deny all; }
+      try_files $uri =404;
+    }
+{% endif %}
+{% endmacro %}
 {% macro routes(server) %}
 {% if nginx_proxy_error_pages %}
     error_page 502 @proxy_error_502;
@@ -60,6 +71,7 @@ http {
   server {
     listen {{ nginx_proxy_health.listen }} default_server;
     server_name _;
+{{ acme_challenge() }}
     location = {{ nginx_proxy_health.path }} {
       access_log off;
       default_type text/plain;
@@ -86,6 +98,7 @@ http {
   server {
     listen {{ server.listen }};
     server_name {{ server.server_name | join(' ') }};
+{{ acme_challenge() }}
     location = {{ nginx_proxy_health.path }} {
       access_log off;
       default_type text/plain;

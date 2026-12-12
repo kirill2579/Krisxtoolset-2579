@@ -1,0 +1,25 @@
+---
+- name: Probe the selected cluster without modifying it
+  ansible.builtin.import_tasks: probe.yml
+
+- name: Report verified PostgreSQL identity
+  ansible.builtin.debug:
+    var: _postgres_live.query_result
+
+- name: Read replication and bounded WAL slot status
+  community.postgresql.postgresql_query:
+    login_unix_socket: /run/postgres-krisx
+    port: '{{ postgres_port }}'
+    login_db: postgres
+    query:
+      - SELECT slot_name, slot_type, active, wal_status, safe_wal_size FROM pg_replication_slots
+      - SELECT application_name, state, sync_state, write_lag, flush_lag, replay_lag FROM pg_stat_replication
+  become: true
+  become_user: postgres
+  register: _postgres_replication_status
+  changed_when: false
+  check_mode: false
+
+- name: Report replication health without connection credentials
+  ansible.builtin.debug:
+    var: _postgres_replication_status.query_all_results

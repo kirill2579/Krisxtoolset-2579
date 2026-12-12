@@ -1,0 +1,15 @@
+# Managed by the postgres role. No includes or recovery commands are accepted.
+data_directory = {{ postgres_data_dir | krisx.ops.postgres_conf }}
+hba_file = {{ (postgres_config_dir ~ '/pg_hba.conf') | krisx.ops.postgres_conf }}
+ident_file = {{ (postgres_config_dir ~ '/pg_ident.conf') | krisx.ops.postgres_conf }}
+unix_socket_directories = '/run/postgres-krisx'
+port = {{ postgres_port | int }}
+ssl = {{ postgres_tls_enabled | bool | krisx.ops.postgres_conf }}
+{% if postgres_tls_enabled | bool %}
+ssl_cert_file = {{ postgres_tls_cert_file | krisx.ops.postgres_conf }}
+ssl_key_file = {{ postgres_tls_key_file | krisx.ops.postgres_conf }}
+ssl_ca_file = {{ postgres_tls_ca_file | krisx.ops.postgres_conf }}
+{% endif %}
+{% for key, value in postgres_config.items() %}
+{{ key }} = {{ value | krisx.ops.postgres_conf }}
+{% endfor %}

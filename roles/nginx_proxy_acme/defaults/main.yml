@@ -1,0 +1,7 @@
+---
+nginx_proxy_acme_webroot: ''
+nginx_proxy_acme_cert_name: ''
+nginx_proxy_acme_domains: []
+nginx_proxy_acme_email: ''
+nginx_proxy_acme_agree_tos: false
+nginx_proxy_acme_apt_cache_valid_time: 3600

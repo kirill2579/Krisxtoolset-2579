@@ -1,0 +1,135 @@
+---
+- name: Require a live nginx before issuance
+  ansible.builtin.command:
+    argv: [/usr/bin/systemctl, is-active, nginx.service]
+  changed_when: false
+
+- name: Install Ubuntu Certbot and OpenSSL
+  ansible.builtin.apt:
+    name: [certbot, openssl]
+    state: present
+    update_cache: true
+    cache_valid_time: '{{ nginx_proxy_acme_apt_cache_valid_time }}'
+
+- name: Inspect every dedicated ACME webroot directory without following symlinks
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: false
+  loop:
+    - '{{ nginx_proxy_acme_webroot }}'
+    - '{{ nginx_proxy_acme_webroot }}/.well-known'
+    - '{{ nginx_proxy_acme_webroot }}/.well-known/acme-challenge'
+  register: _nginx_acme_webroot_dirs
+
+- name: Refuse non-directory, writable by non-root or unowned challenge paths
+  ansible.builtin.assert:
+    that:
+      - not item.stat.exists or item.stat.isdir
+      - not item.stat.exists or item.stat.uid == 0
+      - not item.stat.exists or not item.stat.wgrp
+      - not item.stat.exists or not item.stat.woth
+  loop: '{{ _nginx_acme_webroot_dirs.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+
+- name: Prepare a dedicated root-owned challenge directory
+  ansible.builtin.file:
+    path: '{{ nginx_proxy_acme_webroot }}/.well-known/acme-challenge'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Check for an existing Certbot lineage before issuing
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: false
+  loop:
+    - '/etc/letsencrypt/renewal/{{ nginx_proxy_acme_cert_name }}.conf'
+    - '/etc/letsencrypt/live/{{ nginx_proxy_acme_cert_name }}'
+    - '/etc/letsencrypt/archive/{{ nginx_proxy_acme_cert_name }}'
+  register: _nginx_acme_lineage
+
+- name: Reject partial or redirected lineages instead of creating a suffixed name
+  ansible.builtin.assert:
+    that:
+      - not _nginx_acme_any_lineage or (_nginx_acme_lineage.results[0].stat.isreg | default(false))
+      - not _nginx_acme_any_lineage or (_nginx_acme_lineage.results[1].stat.isdir | default(false))
+      - not _nginx_acme_any_lineage or (_nginx_acme_lineage.results[2].stat.isdir | default(false))
+    fail_msg: An existing ACME lineage is incomplete or is not a normal Certbot lineage. Inspect it before retrying.
+  vars:
+    _nginx_acme_any_lineage: '{{ _nginx_acme_lineage.results | selectattr("stat.exists") | list | length > 0 }}'
+
+- name: Issue the initial certificate without modifying nginx
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/certbot
+      - certonly
+      - --webroot
+      - '--webroot-map={{ dict(nginx_proxy_acme_domains | zip([nginx_proxy_acme_webroot] * (nginx_proxy_acme_domains | length))) | to_json }}'
+      - --non-interactive
+      - --agree-tos
+      - --email
+      - '{{ nginx_proxy_acme_email }}'
+      - --server
+      - https://acme-v02.api.letsencrypt.org/directory
+      - --cert-name
+      - '{{ nginx_proxy_acme_cert_name }}'
+      - --no-directory-hooks
+    expand_argument_vars: false
+  when: not _nginx_acme_lineage.results[0].stat.exists
+  changed_when: true
+
+- name: Verify certificate exists and read its Subject Alternative Names
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/openssl
+      - x509
+      - -in
+      - '/etc/letsencrypt/live/{{ nginx_proxy_acme_cert_name }}/fullchain.pem'
+      - -noout
+      - -ext
+      - subjectAltName
+  register: _nginx_acme_san
+  changed_when: false
+
+- name: Read the Certbot renewal configuration
+  ansible.builtin.slurp:
+    src: '/etc/letsencrypt/renewal/{{ nginx_proxy_acme_cert_name }}.conf'
+  register: _nginx_acme_renewal
+  no_log: true
+
+- name: Require the same SAN set and a matching Certbot webroot renewal configuration
+  ansible.builtin.assert:
+    that:
+      - (_nginx_acme_san.stdout | regex_findall('DNS:([^,\s]+)') | sort) == (nginx_proxy_acme_domains | sort)
+      - _nginx_acme_renewal_text is search('(?m)^[ \t]*authenticator[ \t]*=[ \t]*webroot[ \t]*$')
+      - _nginx_acme_renewal_text is search(_nginx_acme_webroot_rule)
+    fail_msg: Existing certificate names or renewal parameters differ. Use a new certificate name or explicitly migrate the existing Certbot lineage before running this role.
+  loop: '{{ nginx_proxy_acme_domains }}'
+  vars:
+    _nginx_acme_renewal_text: '{{ _nginx_acme_renewal.content | b64decode }}'
+    _nginx_acme_webroot_rule: '{{ "(?m)^[ \t]*" ~ (item | regex_escape) ~ "[ \t]*=[ \t]*" ~ (nginx_proxy_acme_webroot | regex_escape) ~ "[ \t]*$" }}'
+
+- name: Ensure the deploy hooks directory is root-owned
+  ansible.builtin.file:
+    path: /etc/letsencrypt/renewal-hooks/deploy
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install a fixed deploy hook scoped to this certificate
+  ansible.builtin.template:
+    src: nginx-reload.sh.j2
+    dest: '/etc/letsencrypt/renewal-hooks/deploy/krisx-nginx-{{ nginx_proxy_acme_cert_name }}'
+    owner: root
+    group: root
+    mode: '0755'
+    validate: /bin/sh -n %s
+
+- name: Start and enable the distribution Certbot renewal timer
+  ansible.builtin.systemd_service:
+    name: certbot.timer
+    enabled: true
+    state: started

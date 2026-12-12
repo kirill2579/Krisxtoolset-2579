@@ -1,0 +1,74 @@
+---
+- name: Check TLS files as the PostgreSQL service user
+  ansible.builtin.command:
+    argv: [test, -r, '{{ item }}']
+  become: true
+  become_user: postgres
+  changed_when: false
+  loop: ['{{ postgres_tls_cert_file }}', '{{ postgres_tls_key_file }}', '{{ postgres_tls_ca_file }}']
+  when: postgres_tls_enabled | bool
+
+- name: Inspect private key permissions
+  ansible.builtin.stat:
+    path: '{{ postgres_tls_key_file }}'
+  register: _postgres_tls_key
+  when: postgres_tls_enabled | bool
+
+- name: Require service-owned private TLS key
+  ansible.builtin.assert:
+    that:
+      - _postgres_tls_key.stat.pw_name == 'postgres'
+      - _postgres_tls_key.stat.mode == '0600'
+      - _postgres_tls_key.stat.isreg
+  when: postgres_tls_enabled | bool
+
+- name: Create the private cluster configuration directory
+  ansible.builtin.file:
+    path: '{{ postgres_config_dir }}'
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: '0700'
+
+- name: Keep Debian package lifecycle from adopting this standalone cluster
+  ansible.builtin.copy:
+    content: "# Lifecycle belongs exclusively to postgres-krisx.service.\ndisabled\n"
+    dest: '{{ postgres_config_dir }}/start.conf'
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Render cluster configuration
+  ansible.builtin.template:
+    src: '{{ item }}.j2'
+    dest: '{{ postgres_config_dir }}/{{ item }}'
+    owner: postgres
+    group: postgres
+    mode: '0600'
+  loop: [postgresql.conf, pg_hba.conf]
+  register: _postgres_config_written
+
+- name: Provide an empty ident map without replacing an existing file
+  ansible.builtin.copy:
+    content: '# Peer authentication uses the matching operating-system user.\n'
+    dest: '{{ postgres_config_dir }}/pg_ident.conf'
+    force: false
+    owner: postgres
+    group: postgres
+    mode: '0600'
+
+- name: Install standalone cluster service
+  ansible.builtin.template:
+    src: postgres.service.j2
+    dest: '/etc/systemd/system/{{ postgres_service }}.service'
+    owner: root
+    group: root
+    mode: '0644'
+  register: _postgres_service_written
+
+- name: Check PostgreSQL configuration syntax before service action
+  ansible.builtin.command:
+    argv: [/usr/lib/postgresql/18/bin/postgres, -D, '{{ postgres_data_dir }}', -c, 'config_file={{ postgres_config_dir }}/postgresql.conf', -C, port]
+  become: true
+  become_user: postgres
+  changed_when: false

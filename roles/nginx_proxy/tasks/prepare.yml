@@ -13,6 +13,15 @@
       - nginx_proxy_error_pages is boolean
     fail_msg: 'Provide explicit nginx_proxy vhosts and upstreams on a dedicated Ubuntu 24.04/systemd host.'
 
+- name: Validate the optional ACME challenge root
+  ansible.builtin.assert:
+    that:
+      - nginx_proxy_acme_webroot is string
+      - nginx_proxy_acme_webroot == '' or nginx_proxy_acme_webroot is match('^/var/lib/[A-Za-z0-9_-]+\Z')
+      - nginx_proxy_acme_webroot == '' or nginx_proxy_health.listen == 80
+      - nginx_proxy_acme_webroot == '' or not nginx_proxy_health.path.startswith('/.well-known/acme-challenge')
+    fail_msg: Use a dedicated ACME webroot under /var/lib and HTTP port 80.
+
 - name: Validate the common HTTP listener and health location
   ansible.builtin.assert:
     that:
@@ -89,6 +98,7 @@
     that:
       - item.1 is mapping
       - item.1.location is string and item.1.location is match('^/[A-Za-z0-9_./~-]*\Z')
+      - nginx_proxy_acme_webroot == '' or item.1.location is not match('^/[.]well-known/acme-challenge(?:/|$)')
       - item.1.upstream is string and item.1.upstream in nginx_proxy_upstreams
   loop: "{{ nginx_proxy_conf | subelements('locations') }}"
   loop_control:

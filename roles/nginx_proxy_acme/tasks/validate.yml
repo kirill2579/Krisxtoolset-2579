@@ -1,0 +1,31 @@
+---
+- name: Require supported platform and explicit production ACME parameters
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == 'Ubuntu'
+      - ansible_facts.distribution_version == '24.04'
+      - ansible_facts.service_mgr == 'systemd'
+      - nginx_proxy_acme_agree_tos is sameas true
+      - nginx_proxy_acme_webroot is string
+      - nginx_proxy_acme_webroot is match('^/var/lib/[A-Za-z0-9_-]+\Z')
+      - nginx_proxy_acme_cert_name is string
+      - nginx_proxy_acme_cert_name is match('^[a-z0-9][a-z0-9.-]{0,62}\Z')
+      - "'..' not in nginx_proxy_acme_cert_name"
+      - nginx_proxy_acme_email is string
+      - nginx_proxy_acme_email is match('^[A-Za-z0-9][A-Za-z0-9._+%-]*@[A-Za-z0-9.-]+[.][A-Za-z]{2,63}\Z')
+      - nginx_proxy_acme_domains is sequence and nginx_proxy_acme_domains is not string and nginx_proxy_acme_domains is not mapping
+      - nginx_proxy_acme_domains | length >= 1 and nginx_proxy_acme_domains | length <= 100
+    fail_msg: Provide an explicit webroot, certificate name, email, domain list and Let's Encrypt agreement on Ubuntu 24.04.
+
+- name: Require exact ASCII DNS names without wildcards
+  ansible.builtin.assert:
+    that:
+      - item is string
+      - item | length <= 253
+      - item is match('^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
+      - item.split('.')[-1] is search('[a-z]')
+  loop: '{{ nginx_proxy_acme_domains }}'
+
+- name: Reject duplicate domains
+  ansible.builtin.assert:
+    that: nginx_proxy_acme_domains | length == nginx_proxy_acme_domains | unique | length

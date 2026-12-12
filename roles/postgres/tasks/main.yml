@@ -1,0 +1,11 @@
+---
+- name: Validate PostgreSQL contract before any action
+  ansible.builtin.import_tasks: validate.yml
+
+- name: Reject incompatible on-disk major versions before mutation
+  ansible.builtin.include_tasks: data_version.yml
+  when: postgres_action != 'validate'
+
+- name: Run the explicitly requested PostgreSQL action
+  ansible.builtin.include_tasks: '{{ postgres_action }}.yml'
+  when: postgres_action != 'validate'

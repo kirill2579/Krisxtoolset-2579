@@ -1,0 +1,12 @@
+---
+dependencies: []
+galaxy_info:
+  role_name: nginx_proxy_acme
+  namespace: krisx
+  author: KrisX
+  description: Issue and renew dedicated proxy certificates with Certbot HTTP-01
+  license: MIT
+  min_ansible_version: '2.19'
+  platforms:
+    - name: Ubuntu
+      versions: ['noble']

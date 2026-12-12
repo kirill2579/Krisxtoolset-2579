@@ -1,0 +1,101 @@
+---
+- name: Require this inventory host to be the declared primary
+  ansible.builtin.assert:
+    that: _postgres_contract.role == 'primary'
+    fail_msg: Run admin with --limit set to the explicit primary inventory hostname.
+
+- name: Verify original topology and live primary identity
+  ansible.builtin.import_tasks: guard.yml
+
+- name: Validate the complete administration contract before any SQL mutation
+  ansible.builtin.assert:
+    that: postgres_users | krisx.ops.postgres_admin_contract(postgres_memberships, postgres_databases, postgres_schemas, postgres_grants, postgres_default_privileges)
+
+- name: Validate non-destructive administration inputs
+  ansible.builtin.assert:
+    that:
+      - item.state | default('present') == 'present'
+      - item.name is defined
+      - item.name not in ['postgres', postgres_replication_user]
+      - item.password | default('') | length >= 20 or 'NOLOGIN' in (item.flags | default('NOLOGIN')).split(',')
+      - item.flags | default('NOLOGIN') is match('^(LOGIN|NOLOGIN|INHERIT|NOINHERIT|CREATEDB|NOCREATEDB|CREATEROLE|NOCREATEROLE|NOSUPERUSER|NOREPLICATION|NOBYPASSRLS)(,(LOGIN|NOLOGIN|INHERIT|NOINHERIT|CREATEDB|NOCREATEDB|CREATEROLE|NOCREATEROLE|NOSUPERUSER|NOREPLICATION|NOBYPASSRLS))*$')
+    fail_msg: Only present non-system roles with explicit stable Vault passwords or NOLOGIN are supported.
+  loop: '{{ postgres_users }}'
+  no_log: true
+
+- name: Create application users and group roles without automatic password changes
+  community.postgresql.postgresql_user:
+    login_unix_socket: /run/postgres-krisx
+    port: '{{ postgres_port }}'
+    login_db: postgres
+    name: '{{ item.name }}'
+    password: '{{ item.password | default(omit) }}'
+    role_attr_flags: '{{ item.flags | default("NOLOGIN") }}'
+    no_password_changes: true
+    state: present
+    trust_input: false
+  become: true
+  become_user: postgres
+  loop: '{{ postgres_users }}'
+  no_log: true
+
+- name: Add explicit role memberships without revoking unrelated membership
+  community.postgresql.postgresql_membership:
+    login_unix_socket: /run/postgres-krisx
+    port: '{{ postgres_port }}'
+    login_db: postgres
+    groups: '{{ item.groups }}'
+    target_roles: '{{ item.members }}'
+    state: present
+    trust_input: false
+  become: true
+  become_user: postgres
+  loop: '{{ postgres_memberships }}'
+
+- name: Create owned application databases
+  community.postgresql.postgresql_db:
+    login_unix_socket: /run/postgres-krisx
+    port: '{{ postgres_port }}'
+    name: '{{ item.name }}'
+    owner: '{{ item.owner }}'
+    encoding: '{{ item.encoding | default("UTF8") }}'
+    state: present
+    trust_input: false
+  become: true
+  become_user: postgres
+  loop: '{{ postgres_databases }}'
+
+- name: Create explicit application schemas
+  community.postgresql.postgresql_schema:
+    login_unix_socket: /run/postgres-krisx
+    port: '{{ postgres_port }}'
+    login_db: '{{ item.database }}'
+    name: '{{ item.name }}'
+    owner: '{{ item.owner }}'
+    state: present
+    trust_input: false
+  become: true
+  become_user: postgres
+  loop: '{{ postgres_schemas }}'
+
+- name: Grant explicit current-object privileges
+  community.postgresql.postgresql_privs:
+    login_unix_socket: /run/postgres-krisx
+    port: '{{ postgres_port }}'
+    login_db: '{{ item.database }}'
+    type: '{{ item.type }}'
+    objs: '{{ item.objects }}'
+    schema: '{{ item.schema | default(omit) }}'
+    roles: '{{ item.roles }}'
+    privs: '{{ item.privileges }}'
+    state: present
+    trust_input: false
+  become: true
+  become_user: postgres
+  loop: '{{ postgres_grants }}'
+
+- name: Add future-object privileges without revoking existing grants
+  ansible.builtin.include_tasks: default_privileges.yml
+  loop: '{{ postgres_default_privileges }}'
+  loop_control:
+    loop_var: postgres_default_grant

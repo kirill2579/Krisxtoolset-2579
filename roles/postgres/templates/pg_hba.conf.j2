@@ -1,0 +1,9 @@
+# Ordered rules. Local administration uses peer; network access uses SCRAM.
+local all postgres peer
+local all all peer
+{% for rule in postgres_hba %}
+{% if not (rule.standby | default(false)) or inventory_hostname != postgres_topology.primary %}
+{{ 'hostssl' if postgres_tls_enabled else 'host' }} {{ rule.database if rule.database in ['all', 'replication', 'sameuser', 'samerole'] else rule.database | krisx.ops.postgres_hba }} {{ rule.user if rule.user == 'all' else rule.user | krisx.ops.postgres_hba }} {{ rule.address }} scram-sha-256
+{% endif %}
+{% endfor %}
+

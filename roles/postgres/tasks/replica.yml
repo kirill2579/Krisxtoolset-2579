@@ -1,0 +1,89 @@
+---
+- name: Create the private configuration directory
+  ansible.builtin.file:
+    path: '{{ postgres_config_dir }}'
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: '0700'
+
+- name: Store replication credential outside the data backup
+  ansible.builtin.template:
+    src: pgpass.j2
+    dest: '{{ postgres_config_dir }}/replication.pgpass'
+    owner: postgres
+    group: postgres
+    mode: '0600'
+  no_log: true
+
+- name: Inspect the allocated slot before any backup mutation
+  community.postgresql.postgresql_query:
+    login_unix_socket: /run/postgres-krisx
+    port: '{{ postgres_port }}'
+    login_db: postgres
+    query: SELECT slot_type, active FROM pg_replication_slots WHERE slot_name = %(slot)s
+    named_args:
+      slot: '{{ _postgres_contract.slot }}'
+  delegate_to: '{{ postgres_topology.primary }}'
+  become: true
+  become_user: postgres
+  register: _postgres_existing_slot
+  changed_when: false
+
+- name: Reject active or logical slots instead of borrowing them
+  ansible.builtin.assert:
+    that:
+      - _postgres_existing_slot.query_result | length == 0 or (_postgres_existing_slot.query_result[0].slot_type == 'physical' and not _postgres_existing_slot.query_result[0].active)
+    fail_msg: The allocated slot must be absent or inactive and physical.
+
+- name: Create or retain the explicitly allocated physical slot
+  community.postgresql.postgresql_slot:
+    login_unix_socket: /run/postgres-krisx
+    port: '{{ postgres_port }}'
+    login_db: postgres
+    name: '{{ _postgres_contract.slot }}'
+    slot_type: physical
+    state: present
+  delegate_to: '{{ postgres_topology.primary }}'
+  become: true
+  become_user: postgres
+
+- name: Stream into the verified empty data directory and write standby.signal
+  ansible.builtin.command:
+    argv:
+      - /usr/lib/postgresql/18/bin/pg_basebackup
+      - '--dbname=host={{ postgres_topology.primary_address | krisx.ops.postgres_conninfo }} port={{ postgres_port | int }} user={{ postgres_replication_user | krisx.ops.postgres_conninfo }} application_name={{ inventory_hostname | krisx.ops.postgres_conninfo }} passfile={{ (postgres_config_dir ~ "/replication.pgpass") | krisx.ops.postgres_conninfo }} sslmode={{ "verify-full" if postgres_tls_enabled else "disable" }}{{ (" sslrootcert=" ~ (postgres_tls_ca_file | krisx.ops.postgres_conninfo)) if postgres_tls_enabled else "" }}'
+      - '--pgdata={{ postgres_data_dir }}'
+      - '--slot={{ _postgres_contract.slot }}'
+      - --wal-method=stream
+      - --write-recovery-conf
+      - --no-password
+      - --no-clean
+  become: true
+  become_user: postgres
+  no_log: true
+
+- name: Verify the backup contains a standby signal before starting it
+  ansible.builtin.stat:
+    path: '{{ postgres_data_dir }}/standby.signal'
+  register: _postgres_standby_signal
+
+- name: Refuse to start a replica without its recovery signal
+  ansible.builtin.assert:
+    that: _postgres_standby_signal.stat.exists
+
+- name: Read the copied cluster identity before any replica service startup
+  ansible.builtin.command:
+    argv: [/usr/lib/postgresql/18/bin/pg_controldata, '{{ postgres_data_dir }}']
+  environment:
+    LC_ALL: C
+  become: true
+  become_user: postgres
+  register: _postgres_backup_control
+  changed_when: false
+
+- name: Reject a backup from a different network endpoint before startup
+  ansible.builtin.assert:
+    that: >-
+      _postgres_backup_control.stdout is search('(?m)^Database system identifier:\s+' ~ _postgres_upstream.query_result[0].system_identifier ~ '\s*$')
+    fail_msg: Backup system identifier differs from the independently verified inventory primary. Partial data is preserved and will not be started.

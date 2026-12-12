@@ -1,0 +1,43 @@
+---
+- name: Prepare the official PGDG source only when explicitly enabled
+  ansible.builtin.include_tasks: prepare_pgdg.yml
+  when: postgres_manage_pgdg | bool
+
+- name: Inspect the PostgreSQL package candidate without changing APT
+  ansible.builtin.command:
+    argv: [apt-cache, policy, '{{ postgres_package_name }}']
+  register: _postgres_package_policy
+  changed_when: false
+  check_mode: false
+
+- name: Require an already configured official PGDG package candidate
+  ansible.builtin.assert:
+    that:
+      - "'apt.postgresql.org' in _postgres_package_policy.stdout"
+      - "'Candidate: (none)' not in _postgres_package_policy.stdout"
+      - "_postgres_package_policy.stdout is search('Candidate: 18[.]')"
+    fail_msg: Configure and verify the official PGDG noble-pgdg repository and refresh APT before install. This role does not add signing keys or repositories.
+
+- name: Inspect existing cluster-creation policy
+  ansible.builtin.stat:
+    path: /etc/postgresql-common/createcluster.conf
+  register: _postgres_createcluster
+
+- name: Read existing cluster-creation policy
+  ansible.builtin.slurp:
+    src: /etc/postgresql-common/createcluster.conf
+  register: _postgres_createcluster_content
+  when: _postgres_createcluster.stat.exists
+
+- name: Require explicitly disabled Debian automatic default-cluster creation
+  ansible.builtin.assert:
+    that:
+      - _postgres_createcluster.stat.exists
+      - (_postgres_createcluster_content.content | default('') | b64decode) is search('(?m)^\s*create_main_cluster\s*=\s*false\s*(?:#.*)?$')
+    fail_msg: Install postgresql-common and explicitly set create_main_cluster = false in /etc/postgresql-common/createcluster.conf first. No package changes were made.
+
+- name: Install PostgreSQL without starting package services
+  ansible.builtin.apt:
+    name: ['{{ postgres_package_name }}', postgresql-client-18, python3-psycopg2, acl]
+    state: present
+    policy_rc_d: 101

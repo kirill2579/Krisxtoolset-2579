@@ -1,0 +1,25 @@
+---
+- name: Read live server identity and recovery state over its private socket
+  community.postgresql.postgresql_query:
+    login_unix_socket: /run/postgres-krisx
+    port: '{{ postgres_port }}'
+    login_db: postgres
+    query: >-
+      SELECT pg_is_in_recovery() AS in_recovery,
+      (pg_control_system()).system_identifier::text AS system_identifier,
+      current_setting('data_directory') AS data_directory,
+      current_setting('server_version_num')::integer AS version_num
+  become: true
+  become_user: postgres
+  register: _postgres_live
+  changed_when: false
+  check_mode: false
+
+- name: Verify the contacted instance belongs to this role
+  ansible.builtin.assert:
+    that:
+      - _postgres_live.query_result[0].data_directory == postgres_data_dir
+      - _postgres_live.query_result[0].version_num | int >= 180000
+      - _postgres_live.query_result[0].version_num | int < 190000
+      - _postgres_live.query_result[0].in_recovery == (_postgres_contract.role == 'replica')
+    fail_msg: Actual server identity or recovery role differs from the requested topology. No promotion or takeover is allowed.

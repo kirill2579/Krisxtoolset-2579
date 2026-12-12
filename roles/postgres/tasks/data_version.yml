@@ -1,0 +1,17 @@
+---
+- name: Inspect the existing on-disk PostgreSQL major version
+  ansible.builtin.stat:
+    path: '{{ postgres_data_dir }}/PG_VERSION'
+  register: _postgres_disk_version_file
+
+- name: Read the existing on-disk PostgreSQL major version
+  ansible.builtin.slurp:
+    src: '{{ postgres_data_dir }}/PG_VERSION'
+  register: _postgres_disk_version
+  when: _postgres_disk_version_file.stat.exists
+
+- name: Stop before package or configuration changes on a major-version mismatch
+  ansible.builtin.assert:
+    that: (_postgres_disk_version.content | b64decode | trim) == postgres_version | string
+    fail_msg: Existing data belongs to a different PostgreSQL major version. Major upgrades and migrations are manual only; this role never runs pg_upgrade or converts data.
+  when: _postgres_disk_version_file.stat.exists

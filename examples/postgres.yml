@@ -1,0 +1,15 @@
+---
+- name: Validate an explicitly selected PostgreSQL 18 primary
+  hosts: postgres_hosts
+  gather_facts: true
+  become: true
+  vars:
+    postgres_action: validate
+    postgres_topology:
+      primary: db-01
+      primary_address: db.example.test
+      replicas: []
+    # Enable only for the 'install' action on a clean dedicated VM.
+    postgres_manage_pgdg: false
+  roles:
+    - role: krisx.ops.postgres

@@ -1,0 +1,11 @@
+---
+galaxy_info:
+  role_name: postgres
+  author: Krisxtoolset
+  description: Explicit PostgreSQL 18 primary and streaming replica lifecycle
+  license: MIT
+  min_ansible_version: '2.19'
+  platforms:
+    - name: Ubuntu
+      versions: [noble]
+dependencies: []

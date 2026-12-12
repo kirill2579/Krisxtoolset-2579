@@ -1,0 +1,78 @@
+---
+- name: Verify role, identity and original topology before configuration
+  ansible.builtin.import_tasks: guard.yml
+
+- name: Preserve the current managed files for rollback
+  ansible.builtin.slurp:
+    src: '{{ item }}'
+  loop:
+    - '{{ postgres_config_dir }}/postgresql.conf'
+    - '{{ postgres_config_dir }}/pg_hba.conf'
+    - '/etc/systemd/system/{{ postgres_service }}.service'
+  register: _postgres_previous_files
+
+- name: Track whether this rollout attempts a service restart
+  ansible.builtin.set_fact:
+    _postgres_restart_attempted: false
+
+- name: Apply and verify configuration with rollback on failure
+  block:
+    - name: Render and validate configuration
+      ansible.builtin.include_tasks: write_config.yml
+
+    - name: Read server-side configuration and HBA parse errors before restart
+      community.postgresql.postgresql_query:
+        login_unix_socket: /run/postgres-krisx
+        port: '{{ postgres_port }}'
+        login_db: postgres
+        query: >-
+          SELECT 'config' AS source, f.error FROM pg_file_settings f
+          LEFT JOIN pg_settings s ON s.name = f.name
+          WHERE f.error IS NOT NULL
+          AND NOT (f.error = 'setting could not be applied' AND COALESCE(s.context, '') = 'postmaster')
+          UNION ALL SELECT 'hba' AS source, error FROM pg_hba_file_rules WHERE error IS NOT NULL
+      become: true
+      become_user: postgres
+      register: _postgres_parse_errors
+      changed_when: false
+
+    - name: Reject any parser errors
+      ansible.builtin.assert:
+        that: _postgres_parse_errors.query_result | length == 0
+        fail_msg: PostgreSQL rejected a candidate setting or HBA entry; restoring previous files.
+
+    - name: Mark the service restart boundary
+      ansible.builtin.set_fact:
+        _postgres_restart_attempted: true
+      when: _postgres_config_written.changed or _postgres_service_written.changed
+
+    - name: Restart after changed configuration passes validation
+      ansible.builtin.systemd_service:
+        name: '{{ postgres_service }}'
+        daemon_reload: '{{ _postgres_service_written.changed }}'
+        state: restarted
+      when: _postgres_config_written.changed or _postgres_service_written.changed
+
+    - name: Verify role and identity after configuration
+      ansible.builtin.include_tasks: guard.yml
+  rescue:
+    - name: Restore the previous managed files
+      ansible.builtin.copy:
+        content: '{{ item.content | b64decode }}'
+        dest: '{{ item.source }}'
+        owner: '{{ "root" if item.source.endswith(".service") else "postgres" }}'
+        group: '{{ "root" if item.source.endswith(".service") else "postgres" }}'
+        mode: '{{ "0644" if item.source.endswith(".service") else "0600" }}'
+      loop: '{{ _postgres_previous_files.results }}'
+      no_log: true
+
+    - name: Restore the original service after a failed rollout
+      ansible.builtin.systemd_service:
+        name: '{{ postgres_service }}'
+        daemon_reload: true
+        state: restarted
+      when: _postgres_restart_attempted
+
+    - name: Fail explicitly after restoring prior configuration
+      ansible.builtin.fail:
+        msg: PostgreSQL configuration failed. Previous files were restored; service recovery was attempted only if this rollout had attempted a restart. Inspect status before retrying.

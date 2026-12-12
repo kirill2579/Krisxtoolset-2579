@@ -1,0 +1,31 @@
+---
+- name: Query the explicit upstream via its private socket
+  community.postgresql.postgresql_query:
+    login_unix_socket: /run/postgres-krisx
+    port: '{{ postgres_port }}'
+    login_db: postgres
+    query: >-
+      SELECT pg_is_in_recovery() AS in_recovery,
+      (pg_control_system()).system_identifier::text AS system_identifier,
+      current_setting('data_directory') AS data_directory,
+      current_setting('server_version_num')::integer AS version_num,
+      current_setting('max_slot_wal_keep_size') AS slot_wal_limit,
+      (SELECT count(*) FROM pg_tablespace WHERE spcname NOT IN ('pg_default', 'pg_global')) AS custom_tablespaces
+  delegate_to: '{{ postgres_topology.primary }}'
+  become: true
+  become_user: postgres
+  register: _postgres_upstream
+  changed_when: false
+  check_mode: false
+
+- name: Require a verified PostgreSQL 18 primary without custom tablespaces
+  ansible.builtin.assert:
+    that:
+      - not _postgres_upstream.query_result[0].in_recovery
+      - _postgres_upstream.query_result[0].data_directory == postgres_data_dir
+      - _postgres_upstream.query_result[0].version_num | int >= 180000
+      - _postgres_upstream.query_result[0].version_num | int < 190000
+      - _postgres_upstream.query_result[0].custom_tablespaces | int == 0
+      - _postgres_upstream.query_result[0].slot_wal_limit is match('^[1-9][0-9]*(kB|MB|GB|TB)$')
+      - postgres_expected_system_identifier | string == _postgres_upstream.query_result[0].system_identifier
+    fail_msg: Replica bootstrap requires the independently verified primary system identifier and no external tablespaces.

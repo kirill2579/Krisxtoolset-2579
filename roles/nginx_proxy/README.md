@@ -38,3 +38,12 @@ the balancer address. Do not turn on real-IP or PROXY protocol implicitly.
 Smoke tests: curl -i http://PROXY/health (200), then request the project
 hostname and verify the actual upstream response. Use only a dedicated
 sandbox for stop/restart and repeated-apply tests.
+
+## Let's Encrypt HTTP-01
+
+Set `nginx_proxy_acme_webroot: /var/lib/nginx-proxy-acme` and first apply
+this role with TLS disabled for the new vhost. Public TCP/80 must reach
+this Nginx. Use [nginx_proxy_acme](../nginx_proxy_acme/README.md) to issue
+and renew a certificate, then configure the vhost TLS paths. Keep the
+webroot enabled when enabling redirects: the exact challenge location
+takes precedence over the ordinary HTTP redirect and is served locally.

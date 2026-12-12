@@ -13,6 +13,8 @@ managed Linux hosts with Python and the privileges needed by each role.
 | `krisx.ops.phpfpm_exporter` | Metrics for existing PHP-FPM pools on Debian/Ubuntu with systemd. Defaults to loopback. See the [role guide](roles/phpfpm_exporter/README.md). |
 | `krisx.ops.nginx` | Install and configure nginx on APT-based Linux. Supply `nginx_vhost_file` and `nginx_conf` explicitly. |
 | `krisx.ops.nginx_proxy` | Dedicated HTTP reverse proxy on Ubuntu 24.04 with named upstreams, optional TLS, and proxy error pages. See the [role guide](roles/nginx_proxy/README.md). |
+| `krisx.ops.nginx_proxy_acme` | Issue and renew Let's Encrypt certificates for a dedicated Nginx proxy using HTTP-01. See the [role guide](roles/nginx_proxy_acme/README.md). |
+| `krisx.ops.postgres` | Explicit PostgreSQL 18 lifecycle on Ubuntu 24.04 with systemd. Default action validates without changes. See the [role guide](roles/postgres/README.md). |
 | `krisx.ops.redis` | Configure standalone distro Redis on Ubuntu 24.04 with systemd; loopback only. See the [role guide](roles/redis/README.md) and [standalone example](examples/redis.yml). |
 | `krisx.ops.mongodb` | **Experimental:** MongoDB 7.0, exactly three Ubuntu 22.04 amd64 nodes with AVX and caller-supplied TLS and secrets. Not a single-node installer and not for Ubuntu 24.04. |
 | `krisx.ops.pkg_repo` | Manage explicit APT repositories with scoped signing keys and required key checksums. |
@@ -24,11 +26,11 @@ Run these commands from the repository root:
 
 ```sh
 ansible-galaxy collection build
-ansible-galaxy collection install ./krisx-ops-0.1.3.tar.gz
+ansible-galaxy collection install ./krisx-ops-0.1.4.tar.gz
 ```
 
-Ansible installs the declared `ansible.posix` and `community.general`
-dependencies. If the controller is offline, make both available locally.
+Ansible installs the declared `ansible.posix`, `community.general` and
+`community.postgresql` dependencies. If the controller is offline, make both available locally.
 Use fully qualified role names as in the table above.
 
 ## Before applying

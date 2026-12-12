@@ -1,0 +1,52 @@
+---
+- name: Read Debian cluster lifecycle exclusion
+  ansible.builtin.slurp:
+    src: '{{ postgres_config_dir }}/start.conf'
+  register: _postgres_debian_start
+
+- name: Refuse competing Debian cluster lifecycle ownership
+  ansible.builtin.assert:
+    that: (_postgres_debian_start.content | b64decode | regex_replace('(?m)#.*$', '') | trim) == 'disabled'
+    fail_msg: The standalone cluster must remain disabled in Debian start.conf; manage only postgres-krisx.service.
+
+- name: Inspect persisted bootstrap contract
+  ansible.builtin.slurp:
+    src: '{{ postgres_data_dir }}/.krisx-postgres.json'
+  register: _postgres_saved
+
+- name: Require the original role and primary before any mutation
+  ansible.builtin.assert:
+    that:
+      - (_postgres_saved.content | b64decode | from_json).role == _postgres_contract.role
+      - (_postgres_saved.content | b64decode | from_json).primary == _postgres_contract.primary
+      - (_postgres_saved.content | b64decode | from_json).slot == _postgres_contract.slot
+      - (_postgres_saved.content | b64decode | from_json).transport == _postgres_transport
+    fail_msg: Changing YAML cannot promote, reparent or reseed an existing cluster.
+
+- name: Independently verify the running PostgreSQL instance
+  ansible.builtin.import_tasks: probe.yml
+
+- name: Require the expected and persisted system identifier
+  ansible.builtin.assert:
+    that:
+      - _postgres_live.query_result[0].system_identifier == postgres_expected_system_identifier | string
+      - _postgres_live.query_result[0].system_identifier == (_postgres_saved.content | b64decode | from_json).system_identifier
+
+- name: Reject unmanaged ALTER SYSTEM overrides of the YAML contract
+  community.postgresql.postgresql_query:
+    login_unix_socket: /run/postgres-krisx
+    port: '{{ postgres_port }}'
+    login_db: postgres
+    query: >-
+      SELECT name FROM pg_file_settings
+      WHERE sourcefile = current_setting('data_directory') || '/postgresql.auto.conf'
+      AND (NOT pg_is_in_recovery() OR name NOT IN ('primary_conninfo', 'primary_slot_name'))
+  become: true
+  become_user: postgres
+  register: _postgres_auto_overrides
+  changed_when: false
+
+- name: Require configuration to remain controlled by the explicit role contract
+  ansible.builtin.assert:
+    that: _postgres_auto_overrides.query_result | length == 0
+    fail_msg: Unmanaged ALTER SYSTEM overrides exist. Reconcile them explicitly before using this role.
