@@ -1,0 +1,31 @@
+---
+# Select an existing cluster; FreeBSD requires explicit instance paths below.
+postgres_version: '18'
+postgres_cluster: main
+postgres_config: {}
+# Only permits a restart of a cluster that was already running at entry.
+postgres_config_allow_restart: false
+
+
+# Delivery is explicit per host. CA and leaf generation belongs to the controller catalog.
+postgres_config_manage_tls: false
+postgres_config_tls_cert_src: ''
+postgres_config_tls_key_src: ''
+# Validation of the delivered server certificate only; never client/backend peer trust.
+postgres_config_tls_issuer_ca_src: ''
+postgres_config_tls_directory: '{{ postgres_config_file | dirname }}/controller-tls'
+
+
+# FreeBSD management only. Linux retains its existing Debian layout/backend.
+postgres_config_dir: "{{ '' if ansible_facts.get('os_family', '') == 'FreeBSD' else '/etc/postgresql/' ~ postgres_version ~ '/' ~ postgres_cluster }}"
+postgres_config_file: '{{ postgres_config_dir }}/postgresql.conf'
+postgres_data_dir: "{{ '' if ansible_facts.get('os_family', '') == 'FreeBSD' else '/var/lib/postgresql/' ~ postgres_version ~ '/' ~ postgres_cluster }}"
+postgres_bin_dir: ''
+postgres_socket_dir: "{{ '' if ansible_facts.get('os_family', '') == 'FreeBSD' else '/var/run/postgresql' }}"
+postgres_port: 5432
+postgres_os_user: postgres
+postgres_os_group: '{{ postgres_os_user }}'
+postgres_admin_login_user: '{{ postgres_os_user }}'
+postgres_service_name: ''
+# Optional existing FreeBSD postgresql rc profile; never modifies rc.conf.
+postgres_service_profile: ''

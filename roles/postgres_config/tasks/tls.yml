@@ -1,0 +1,198 @@
+---
+- name: Validate explicit controller TLS inputs
+  ansible.builtin.assert:
+    that:
+      - not ansible_check_mode
+      - postgres_config.get('ssl', false) | bool
+      - "'ssl_cert_file' not in postgres_config and 'ssl_key_file' not in postgres_config"
+      - postgres_config_tls_cert_src is string and postgres_config_tls_cert_src.startswith('/')
+      - postgres_config_tls_key_src is string and postgres_config_tls_key_src.startswith('/')
+      - postgres_config_tls_issuer_ca_src is string and postgres_config_tls_issuer_ca_src.startswith('/')
+      - postgres_config_tls_directory is string and postgres_config_tls_directory.startswith('/')
+      - postgres_config_tls_directory != '/'
+      - "'..' not in postgres_config_tls_directory.split('/')"
+    fail_msg: Managed TLS requires enabled TLS policy, no conflicting native cert/key overrides, explicit absolute controller cert/key/issuer CA paths and a dedicated target directory; check mode is unsupported.
+
+- name: Require existing FreeBSD TLS runtime before delivery
+  ansible.builtin.command:
+    argv:
+      - '{{ ansible_facts.python.executable }}'
+      - -c
+      - 'import ssl,shutil,subprocess,grp,sys; grp.getgrnam(sys.argv[1]); assert shutil.which("openssl"), "OpenSSL must be installed manually"; v=subprocess.check_output(["openssl","version"],text=True); assert v.startswith("OpenSSL 3."), "OpenSSL 3 is required"'
+      - '{{ postgres_os_group }}'
+  changed_when: false
+  when: ansible_facts.os_family == 'FreeBSD'
+
+- name: Inspect the controller private key without following symlinks
+  ansible.builtin.stat:
+    path: '{{ postgres_config_tls_key_src }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+  delegate_to: localhost
+  become: false
+  register: postgres_config_tls_source_key
+  no_log: true
+
+- name: Require a protected regular controller private key
+  ansible.builtin.assert:
+    that:
+      - postgres_config_tls_source_key.stat.isreg | default(false)
+      - postgres_config_tls_source_key.stat.mode in ['0400', '0600']
+    fail_msg: The controller TLS key must be a regular file with mode 0400 or 0600.
+  no_log: true
+
+- name: Read the explicit controller certificate, key and issuer validation chain
+  ansible.builtin.set_fact:
+    postgres_config_tls_material:
+      cert.pem: "{{ lookup('ansible.builtin.file', postgres_config_tls_cert_src, rstrip=false) }}"
+      key.pem: "{{ lookup('ansible.builtin.file', postgres_config_tls_key_src, rstrip=false) }}"
+      issuer-ca.pem: "{{ lookup('ansible.builtin.file', postgres_config_tls_issuer_ca_src, rstrip=false) }}"
+  no_log: true
+  diff: false
+
+- name: Select a content-addressed bundle before touching active configuration
+  ansible.builtin.set_fact:
+    postgres_config_tls_bundle: '{{ postgres_config_tls_directory }}/{{ postgres_config_tls_material | to_json | hash("sha256") }}'
+  no_log: true
+
+- name: Reject symlinks throughout the destination directory ancestry
+  ansible.builtin.command:
+    argv:
+      - '{{ ansible_facts.python.executable }}'
+      - -c
+      - 'import pathlib,sys; p=pathlib.Path(sys.argv[1]); assert all(not q.is_symlink() and (not q.exists() or q.is_dir()) for q in [p,*p.parents]), "TLS directory ancestors must be real directories"'
+      - '{{ postgres_config_tls_bundle }}'
+  changed_when: false
+
+- name: Validate a dedicated empty or previously managed TLS base directory
+  ansible.builtin.command:
+    argv:
+      - '{{ ansible_facts.python.executable }}'
+      - -c
+      - 'import pathlib,sys; p=pathlib.Path(sys.argv[1]); marker=p/".krisxtoolset-managed-tls"; assert len(p.resolve().parts) >= 3, "TLS base must be a dedicated subdirectory"; assert not p.exists() or not any(p.iterdir()) or (marker.is_file() and not marker.is_symlink() and marker.read_text()==sys.argv[2]), "Refusing to take ownership of an unmanaged nonempty directory"'
+      - '{{ postgres_config_tls_directory }}'
+      - 'postgres_config'
+  changed_when: false
+
+- name: Inspect the dedicated TLS directory
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+  loop:
+    - '{{ postgres_config_tls_directory }}'
+    - '{{ postgres_config_tls_bundle }}'
+  register: postgres_config_tls_directories
+
+- name: Reject symlink or non-directory bundle destinations
+  ansible.builtin.assert:
+    that:
+      - not item.stat.exists or (item.stat.isdir | default(false) and not item.stat.islnk | default(false))
+  loop: '{{ postgres_config_tls_directories.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+
+- name: Create protected TLS bundle directories
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: directory
+    owner: '{{ postgres_os_user }}'
+    group: '{{ postgres_os_group }}'
+    mode: '0700'
+  loop:
+    - '{{ postgres_config_tls_directory }}'
+    - '{{ postgres_config_tls_bundle }}'
+
+- name: Mark the dedicated TLS base as owned by this role
+  ansible.builtin.copy:
+    content: 'postgres_config'
+    dest: '{{ postgres_config_tls_directory }}/.krisxtoolset-managed-tls'
+    owner: '{{ postgres_os_user }}'
+    group: '{{ postgres_os_group }}'
+    mode: '0600'
+    follow: false
+
+- name: Deliver complete controller TLS material without logging secrets
+  ansible.builtin.copy:
+    content: '{{ item.value }}'
+    dest: '{{ postgres_config_tls_bundle }}/{{ item.key }}'
+    owner: '{{ postgres_os_user }}'
+    group: '{{ postgres_os_group }}'
+    mode: '0600'
+    follow: false
+  loop: '{{ postgres_config_tls_material | dict2items }}'
+  register: postgres_config_tls_copy
+  no_log: true
+  diff: false
+
+- name: Validate certificate and private key together as the service identity
+  ansible.builtin.command:
+    argv:
+      - '{{ ansible_facts.python.executable }}'
+      - -c
+      - 'import ssl,sys; c=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(sys.argv[1],sys.argv[2],password=lambda: ""); c.load_verify_locations(sys.argv[3])'
+      - '{{ postgres_config_tls_bundle }}/cert.pem'
+      - '{{ postgres_config_tls_bundle }}/key.pem'
+      - '{{ postgres_config_tls_bundle }}/issuer-ca.pem'
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  changed_when: false
+  no_log: true
+  diff: false
+  when: ansible_facts.os_family != 'FreeBSD'
+
+- name: Validate certificate chain, validity and server usage before activation
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - verify
+      - -no-CApath
+      - -no-CAstore
+      - -purpose
+      - sslserver
+      - -CAfile
+      - '{{ postgres_config_tls_bundle }}/issuer-ca.pem'
+      - -untrusted
+      - '{{ postgres_config_tls_bundle }}/cert.pem'
+      - '{{ postgres_config_tls_bundle }}/cert.pem'
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  changed_when: false
+  no_log: true
+  diff: false
+  when: ansible_facts.os_family != 'FreeBSD'
+
+- name: Validate TLS material under the existing FreeBSD service account
+  ansible.builtin.command:
+    argv:
+      - '{{ ansible_facts.python.executable }}'
+      - -c
+      - >-
+        import os,pwd,ssl,subprocess,sys;
+        a=pwd.getpwnam(sys.argv[1]);
+        os.initgroups(a.pw_name,a.pw_gid); os.setgid(a.pw_gid); os.setuid(a.pw_uid);
+        c=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);
+        c.load_cert_chain(sys.argv[2],sys.argv[3],password=lambda: "");
+        c.load_verify_locations(sys.argv[4]);
+        subprocess.run(["openssl","verify","-no-CApath","-no-CAstore","-purpose","sslserver",
+        "-CAfile",sys.argv[4],"-untrusted",sys.argv[2],sys.argv[2]],check=True)
+      - '{{ postgres_os_user }}'
+      - '{{ postgres_config_tls_bundle }}/cert.pem'
+      - '{{ postgres_config_tls_bundle }}/key.pem'
+      - '{{ postgres_config_tls_bundle }}/issuer-ca.pem'
+  become: true
+  become_user: root
+  changed_when: false
+  no_log: true
+  diff: false
+  when: ansible_facts.os_family == 'FreeBSD'
+
+- name: Clear private key material from host facts after delivery
+  ansible.builtin.set_fact:
+    postgres_config_tls_material: {}
+    postgres_config_tls_changed: "{{ postgres_config_tls_copy.changed }}"
+    postgres_config_tls_copy: {}
+  no_log: true
+

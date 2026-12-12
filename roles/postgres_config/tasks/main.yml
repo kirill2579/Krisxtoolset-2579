@@ -1,0 +1,61 @@
+---
+- name: Validate the explicit PostgreSQL configuration stage
+  ansible.builtin.assert:
+    that:
+      - not ansible_check_mode
+      - (ansible_facts.os_family == 'Debian' and ansible_facts.service_mgr == 'systemd') or (ansible_facts.os_family == 'FreeBSD' and ansible_facts.distribution_major_version | int >= 15)
+      - postgres_config is mapping
+    fail_msg: 'postgres_config manages one existing Debian/Ubuntu systemd or FreeBSD 15+ rc cluster; packages and first start are separate stages. Check mode is unsupported; use syntax-check for offline planning.'
+
+- name: Verify installed FreeBSD instance before any TLS or configuration delivery
+  krisx.ops.postgres_config_manage:
+    version: '{{ postgres_version | string }}'
+    cluster: '{{ postgres_cluster }}'
+    settings: '{{ postgres_config }}'
+    backend: freebsd
+    inspect_only: true
+    allow_restart: '{{ postgres_config_allow_restart }}'
+    config_file: '{{ postgres_config_file }}'
+    data_dir: '{{ postgres_data_dir }}'
+    bin_dir: '{{ postgres_bin_dir }}'
+    socket_dir: '{{ postgres_socket_dir }}'
+    port: '{{ postgres_port }}'
+    os_user: '{{ postgres_os_user }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    service_name: '{{ postgres_service_name }}'
+    service_profile: '{{ postgres_service_profile }}'
+  when: ansible_facts.os_family == 'FreeBSD'
+
+- name: Deliver explicitly selected controller TLS bundle
+  ansible.builtin.include_tasks: tls.yml
+  when: postgres_config_manage_tls | bool
+
+- name: Validate and apply PostgreSQL settings with reload by default
+  krisx.ops.postgres_config_manage:
+    version: '{{ postgres_version | string }}'
+    cluster: '{{ postgres_cluster }}'
+    settings: "{{ postgres_config | combine({'ssl_cert_file': postgres_config_tls_bundle ~ '/cert.pem', 'ssl_key_file': postgres_config_tls_bundle ~ '/key.pem'} if postgres_config_manage_tls | bool else {}) }}"
+    allow_restart: '{{ postgres_config_allow_restart }}'
+    backend: "{{ 'freebsd' if ansible_facts.os_family == 'FreeBSD' else 'linux' }}"
+    config_file: '{{ postgres_config_file }}'
+    data_dir: '{{ postgres_data_dir }}'
+    bin_dir: '{{ postgres_bin_dir }}'
+    socket_dir: '{{ postgres_socket_dir }}'
+    port: '{{ postgres_port }}'
+    os_user: '{{ postgres_os_user }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    service_name: '{{ postgres_service_name }}'
+    service_profile: '{{ postgres_service_profile }}'
+  register: postgres_config_result
+
+- name: Report PostgreSQL configuration and service status
+  ansible.builtin.debug:
+    msg:
+      cluster: '{{ postgres_version }}/{{ postgres_cluster }}'
+      service_state: '{{ postgres_config_result.service_state }}'
+      file_changed: '{{ postgres_config_result.file_changed }}'
+      reloaded: '{{ postgres_config_result.reloaded }}'
+      restarted: '{{ postgres_config_result.restarted }}'
+      pending_restart: '{{ postgres_config_result.pending_restart }}'
+      message: '{{ postgres_config_result.message }}'
+

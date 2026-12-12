@@ -1,0 +1,10 @@
+---
+- name: Configure an existing PostgreSQL cluster
+  hosts: postgres_hosts
+  become: true
+  gather_facts: true
+  serial: 1
+  any_errors_fatal: true
+  roles:
+    - role: krisx.ops.postgres_config
+      tags: [postgres_config]
