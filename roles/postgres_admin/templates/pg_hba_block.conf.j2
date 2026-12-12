@@ -1,0 +1,13 @@
+# Keep peer administration first; preserve all HBA lines outside this marked block.
+local all {{ postgres_os_user | default('postgres') }} peer
+{% for rule in postgres_local_hba %}
+{% if (rule.state | default('present')) == 'present' and (not (rule.standby | default(false)) or _postgres_admin_live.query_result[0].in_recovery) %}
+local {{ rule.database if rule.database in ['all', 'replication', 'sameuser', 'samerole'] else rule.database | krisx.ops.postgres_admin_role_hba_quote }} {{ rule.user if rule.user == 'all' else rule.user | krisx.ops.postgres_admin_role_hba_quote }} scram-sha-256
+{% endif %}
+{% endfor %}
+{% for rule in postgres_hba %}
+{% if (rule.state | default('present')) == 'present' and (not (rule.standby | default(false)) or _postgres_admin_live.query_result[0].in_recovery) %}
+{{ 'hostssl' if postgres_tls_enabled else 'host' }} {{ rule.database if rule.database in ['all', 'replication', 'sameuser', 'samerole'] else rule.database | krisx.ops.postgres_admin_role_hba_quote }} {{ rule.user if rule.user == 'all' else rule.user | krisx.ops.postgres_admin_role_hba_quote }} {{ rule.address }} scram-sha-256
+{% endif %}
+{% endfor %}
+

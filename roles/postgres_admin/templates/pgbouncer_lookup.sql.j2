@@ -1,0 +1,178 @@
+{# All interpolated identifiers are validated simple lowercase SQL names. #}
+{% set db = postgres_pgbouncer_lookup_database %}
+{% set schema = postgres_pgbouncer_lookup_schema %}
+{% set function = postgres_pgbouncer_lookup_function %}
+{% set auth = postgres_pgbouncer_lookup_auth_user %}
+{% set gate = postgres_pgbouncer_lookup_gate_role %}
+{% set owner = postgres_pgbouncer_lookup_owner_role %}
+{% set excluded = ['postgres', postgres_replication_user, auth, owner] + postgres_pgbouncer_lookup_excluded_roles %}
+{% set marker = 'krisxtoolset.postgres.pgbouncer_lookup/v1:' ~ db ~ ':' ~ schema ~ ':' ~ function %}
+{% set body %}
+SELECT r.rolname::pg_catalog.text, r.rolpassword::pg_catalog.text
+FROM pg_catalog.pg_authid AS r
+JOIN pg_catalog.pg_roles AS g ON g.rolname = '{{ gate }}'
+WHERE session_user = '{{ auth }}'
+  AND r.rolname = requested_name
+  AND r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolcreaterole
+  AND NOT r.rolcreatedb AND NOT r.rolreplication AND NOT r.rolbypassrls
+  AND (r.rolvaliduntil IS NULL OR r.rolvaliduntil > CURRENT_TIMESTAMP)
+  AND r.rolpassword LIKE 'SCRAM-SHA-256$%'
+  AND r.rolname !~ '^pg_' AND r.rolname <> '{{ gate }}'
+  AND NOT g.rolcanlogin AND NOT g.rolsuper AND NOT g.rolcreaterole
+  AND NOT g.rolcreatedb AND NOT g.rolreplication AND NOT g.rolbypassrls
+  AND pg_catalog.pg_has_role(r.oid, g.oid, 'MEMBER')
+  AND NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_roles AS denied
+    WHERE (denied.rolsuper OR denied.rolcreaterole OR denied.rolcreatedb
+           OR denied.rolreplication OR denied.rolbypassrls
+           OR denied.rolname ~ '^pg_'
+           OR denied.rolname IN ({% for name in excluded %}'{{ name }}'{{ ', ' if not loop.last else '' }}{% endfor %}))
+      AND pg_catalog.pg_has_role(r.oid, denied.oid, 'MEMBER')
+  )
+{% endset %}
+{% set snapshot %}
+SELECT pg_catalog.md5(pg_catalog.jsonb_build_array(
+  (SELECT pg_catalog.jsonb_agg(pg_catalog.to_jsonb(r) ORDER BY r.oid)
+   FROM pg_catalog.pg_roles r WHERE r.rolname IN ('{{ owner }}', '{{ gate }}')),
+  (SELECT pg_catalog.to_jsonb(n) FROM pg_catalog.pg_namespace n WHERE n.nspname = '{{ schema }}'),
+  (SELECT pg_catalog.jsonb_agg(pg_catalog.to_jsonb(p) ORDER BY p.oid)
+   FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+   WHERE n.nspname='{{ schema }}'),
+  (SELECT pg_catalog.jsonb_agg(pg_catalog.to_jsonb(a) ORDER BY a.attnum)
+   FROM pg_catalog.pg_attribute a WHERE a.attrelid='pg_catalog.pg_authid'::pg_catalog.regclass)
+)::pg_catalog.text)
+{% endset %}
+SET LOCAL search_path TO pg_catalog, pg_temp;
+-- LOOKUP_STATEMENT --
+-- One module transaction: no partially published PUBLIC/default-ACL function.
+DO $provision$
+DECLARE
+  role_row record;
+  acl_row record;
+  owner_oid oid;
+  auth_oid oid;
+  gate_oid oid;
+  schema_oid oid;
+  function_oid oid;
+  before_state text;
+  after_state text;
+  desired_body text := $lookup_body${{ body }}$lookup_body$;
+BEGIN
+  IF pg_catalog.pg_is_in_recovery() OR current_database() <> '{{ db }}' THEN
+    RAISE EXCEPTION 'Lookup provisioning requires the selected primary database';
+  END IF;
+  -- Serialize cooperating provisioning sessions, without changing global defaults.
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('{{ marker }}', 0));
+  {{ snapshot }} INTO before_state;
+
+  SELECT * INTO role_row FROM pg_catalog.pg_authid WHERE rolname='{{ auth }}';
+  IF NOT FOUND OR NOT role_row.rolcanlogin OR role_row.rolsuper OR role_row.rolcreatedb
+     OR role_row.rolcreaterole OR role_row.rolreplication OR role_row.rolbypassrls
+     OR role_row.rolpassword IS NULL OR role_row.rolpassword NOT LIKE 'SCRAM-SHA-256$%'
+     OR (role_row.rolvaliduntil IS NOT NULL AND role_row.rolvaliduntil <= CURRENT_TIMESTAMP) THEN
+    RAISE EXCEPTION 'Prepare a dedicated unprivileged SCRAM LOGIN for lookup first';
+  END IF;
+  auth_oid := role_row.oid;
+  IF pg_catalog.has_column_privilege(auth_oid,'pg_catalog.pg_authid','rolpassword','SELECT') THEN
+    RAISE EXCEPTION 'Lookup LOGIN must not directly read credential catalogs';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE roleid=auth_oid OR member=auth_oid) THEN
+    RAISE EXCEPTION 'Lookup LOGIN must not participate in role memberships';
+  END IF;
+
+  FOR role_row IN SELECT * FROM pg_catalog.pg_authid WHERE rolname IN ('{{ owner }}','{{ gate }}') LOOP
+    IF pg_catalog.shobj_description(role_row.oid,'pg_authid') IS DISTINCT FROM '{{ marker }}'
+       OR role_row.rolcanlogin OR role_row.rolsuper OR role_row.rolcreatedb
+       OR role_row.rolcreaterole OR role_row.rolreplication OR role_row.rolbypassrls
+       OR role_row.rolpassword IS NOT NULL OR role_row.rolinherit THEN
+      RAISE EXCEPTION 'Refusing an unowned or unsafe lookup owner/gate role';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members
+               WHERE member=role_row.oid OR (role_row.rolname='{{ owner }}' AND roleid=role_row.oid)) THEN
+      RAISE EXCEPTION 'Lookup owner must be memberless; gate must not inherit other roles';
+    END IF;
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='{{ owner }}') THEN
+    CREATE ROLE "{{ owner }}" NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    COMMENT ON ROLE "{{ owner }}" IS '{{ marker }}';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname='{{ gate }}') THEN
+    CREATE ROLE "{{ gate }}" NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    COMMENT ON ROLE "{{ gate }}" IS '{{ marker }}';
+  END IF;
+  SELECT oid INTO owner_oid FROM pg_catalog.pg_roles WHERE rolname='{{ owner }}';
+  SELECT oid INTO gate_oid FROM pg_catalog.pg_roles WHERE rolname='{{ gate }}';
+
+  SELECT oid INTO schema_oid FROM pg_catalog.pg_namespace WHERE nspname='{{ schema }}';
+  IF FOUND THEN
+    IF pg_catalog.obj_description(schema_oid,'pg_namespace') IS DISTINCT FROM '{{ marker }}'
+       OR (SELECT nspowner FROM pg_catalog.pg_namespace WHERE oid=schema_oid) <> owner_oid THEN
+      RAISE EXCEPTION 'Refusing an unowned lookup schema';
+    END IF;
+  ELSE
+    CREATE SCHEMA "{{ schema }}" AUTHORIZATION "{{ owner }}";
+    COMMENT ON SCHEMA "{{ schema }}" IS '{{ marker }}';
+    SELECT oid INTO schema_oid FROM pg_catalog.pg_namespace WHERE nspname='{{ schema }}';
+  END IF;
+  SELECT p.oid INTO function_oid FROM pg_catalog.pg_proc p
+  WHERE p.pronamespace=schema_oid AND p.proname='{{ function }}'
+    AND p.proargtypes='25'::pg_catalog.oidvector;
+  IF FOUND AND (pg_catalog.obj_description(function_oid,'pg_proc') IS DISTINCT FROM '{{ marker }}'
+                OR (SELECT proowner FROM pg_catalog.pg_proc WHERE oid=function_oid) <> owner_oid) THEN
+    RAISE EXCEPTION 'Refusing an unowned lookup function';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_proc WHERE pronamespace=schema_oid
+             AND oid IS DISTINCT FROM function_oid) OR
+     EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE relnamespace=schema_oid) OR
+     EXISTS (SELECT 1 FROM pg_catalog.pg_type WHERE typnamespace=schema_oid) THEN
+    RAISE EXCEPTION 'Dedicated lookup schema contains unexpected objects';
+  END IF;
+
+  IF pg_catalog.has_table_privilege(owner_oid,'pg_catalog.pg_authid','SELECT') THEN
+    RAISE EXCEPTION 'Lookup owner must not have table-wide credential access';
+  END IF;
+  -- The owner cannot log in or be assumed by another role. Grant only read columns.
+  GRANT SELECT (oid,rolname,rolpassword,rolcanlogin,rolsuper,rolcreaterole,
+                rolcreatedb,rolreplication,rolbypassrls,rolvaliduntil)
+    ON pg_catalog.pg_authid TO "{{ owner }}";
+  IF function_oid IS NULL OR EXISTS (
+    SELECT 1 FROM pg_catalog.pg_proc
+    WHERE oid=function_oid AND (prosrc IS DISTINCT FROM desired_body
+      OR NOT prosecdef OR provolatile <> 's' OR NOT proisstrict
+      OR proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+      OR prolang <> (SELECT oid FROM pg_catalog.pg_language WHERE lanname='sql'))
+  ) THEN
+    EXECUTE pg_catalog.format(
+      'CREATE OR REPLACE FUNCTION %I.%I(requested_name text) RETURNS TABLE(username text,password text) LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path TO pg_catalog, pg_temp AS %L',
+      '{{ schema }}','{{ function }}',desired_body);
+    ALTER FUNCTION "{{ schema }}"."{{ function }}"(text) OWNER TO "{{ owner }}";
+    COMMENT ON FUNCTION "{{ schema }}"."{{ function }}"(text) IS '{{ marker }}';
+    SELECT p.oid INTO function_oid FROM pg_catalog.pg_proc p
+    WHERE p.pronamespace=schema_oid AND p.proname='{{ function }}' AND p.proargtypes='25'::pg_catalog.oidvector;
+  END IF;
+
+  -- Remove named default ACL grants as well as PUBLIC; only these marked objects.
+  FOR acl_row IN SELECT DISTINCT grantee FROM pg_catalog.pg_namespace n,
+      LATERAL pg_catalog.aclexplode(COALESCE(n.nspacl,pg_catalog.acldefault('n',n.nspowner))) a
+      WHERE n.oid=schema_oid AND grantee NOT IN (owner_oid,auth_oid) LOOP
+    IF acl_row.grantee=0 THEN REVOKE ALL ON SCHEMA "{{ schema }}" FROM PUBLIC;
+    ELSE EXECUTE pg_catalog.format('REVOKE ALL ON SCHEMA %I FROM %I','{{ schema }}',pg_catalog.pg_get_userbyid(acl_row.grantee)); END IF;
+  END LOOP;
+  -- Reset the dedicated caller's privileges too: never retain CREATE/grant options.
+  REVOKE ALL ON SCHEMA "{{ schema }}" FROM "{{ auth }}";
+  GRANT USAGE ON SCHEMA "{{ schema }}" TO "{{ auth }}";
+  FOR acl_row IN SELECT DISTINCT grantee FROM pg_catalog.pg_proc p,
+      LATERAL pg_catalog.aclexplode(COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+      WHERE p.oid=function_oid AND grantee NOT IN (owner_oid,auth_oid) LOOP
+    IF acl_row.grantee=0 THEN REVOKE ALL ON FUNCTION "{{ schema }}"."{{ function }}"(text) FROM PUBLIC;
+    ELSE EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %I.%I(text) FROM %I','{{ schema }}','{{ function }}',pg_catalog.pg_get_userbyid(acl_row.grantee)); END IF;
+  END LOOP;
+  REVOKE ALL ON FUNCTION "{{ schema }}"."{{ function }}"(text) FROM "{{ auth }}";
+  GRANT EXECUTE ON FUNCTION "{{ schema }}"."{{ function }}"(text) TO "{{ auth }}";
+
+  {{ snapshot }} INTO after_state;
+  PERFORM pg_catalog.set_config('krisxtoolset.lookup_changed',(before_state IS DISTINCT FROM after_state)::text,true);
+END
+$provision$;
+-- LOOKUP_STATEMENT --
+SELECT pg_catalog.current_setting('krisxtoolset.lookup_changed')::boolean AS changed;

@@ -1,0 +1,41 @@
+---
+- name: Resolve a new role relative expiry using the PostgreSQL clock
+  community.postgresql.postgresql_query:
+    login_unix_socket: '{{ postgres_socket_dir }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    login_port: '{{ postgres_port }}'
+    login_db: postgres
+    query: SELECT (clock_timestamp() + make_interval(secs => %(seconds)s))::text AS valid_until
+    named_args:
+      seconds: '{{ item._expiry.seconds }}'
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+  register: _postgres_new_role_expiry
+  changed_when: false
+  when: item._expiry.kind == 'relative'
+  no_log: true
+
+# Plain CREATE never changes a concurrently created existing role.
+- name: Create the missing role with its initial attributes
+  community.postgresql.postgresql_query:
+    login_unix_socket: '{{ postgres_socket_dir }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    login_port: '{{ postgres_port }}'
+    login_db: postgres
+    query: >-
+      CREATE ROLE "{{ item.name }}" WITH {{ item.flags | default('NOLOGIN') | replace(',', ' ') }}
+      {% if 'LOGIN' not in (item.flags | default('NOLOGIN')).split(',') and 'NOLOGIN' not in (item.flags | default('NOLOGIN')).split(',') %} LOGIN{% endif %}
+      {% if item.connection_limit is defined %} CONNECTION LIMIT {{ item.connection_limit }}{% endif %}
+      {% if item.password is defined %} PASSWORD %(role_password)s{% endif %}
+      {% if item._expiry.kind != 'none' %} VALID UNTIL %(role_expiry)s{% endif %}
+    named_args: >-
+      {{ ({'role_password': item.password} if item.password is defined else {}) |
+      combine({'role_expiry': (_postgres_new_role_expiry.query_result[0].valid_until
+      if item._expiry.kind == 'relative' else item._expiry.value)}
+      if item._expiry.kind != 'none' else {}) }}
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+  no_log: true
+

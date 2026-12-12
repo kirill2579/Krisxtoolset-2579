@@ -1,0 +1,42 @@
+---
+- name: Read the existing credential only for an explicit password update
+  community.postgresql.postgresql_query:
+    login_unix_socket: '{{ postgres_socket_dir }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    login_port: '{{ postgres_port }}'
+    login_db: postgres
+    query: SELECT rolpassword, current_setting('scram_iterations')::integer AS iterations FROM pg_catalog.pg_authid WHERE rolname = %(role_name)s
+    named_args:
+      role_name: '{{ item.name }}'
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+  register: _postgres_existing_credential
+  changed_when: false
+  when: item.password is defined
+  no_log: true
+
+# Plaintext stays on the controller. Only a verifier reaches the SQL module;
+# matching SCRAM credentials keep their existing salt and do not change.
+- name: Prepare guarded SCRAM password parameters without retaining plaintext
+  ansible.builtin.set_fact:
+    _postgres_password_update: '{{ item.password | krisx.ops.postgres_admin_role_password_update(_postgres_existing_credential.query_result) }}'
+  when: item.password is defined
+  no_log: true
+
+- name: Apply explicit role attributes without creating a role
+  community.postgresql.postgresql_query:
+    login_unix_socket: '{{ postgres_socket_dir }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    login_port: '{{ postgres_port }}'
+    login_db: postgres
+    autocommit: false
+    query: "{{ lookup('ansible.builtin.template', 'update_user.sql.j2').split('-- ROLE_UPDATE_STATEMENT --') }}"
+    named_args: '{{ _postgres_password_update if item.password is defined else omit }}'
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+  register: _postgres_role_update
+  changed_when: _postgres_role_update.query_result[0].changed | bool
+  no_log: true
+

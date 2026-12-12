@@ -1,0 +1,40 @@
+---
+# Shared, manually declared cluster settings. No topology discovery or installation.
+postgres_version: '18'
+postgres_cluster: main
+postgres_port: 5432
+postgres_data_dir: "{{ '' if ansible_facts.get('os_family', '') == 'FreeBSD' else '/var/lib/postgresql/' ~ postgres_version ~ '/' ~ postgres_cluster }}"
+postgres_config_dir: "{{ '' if ansible_facts.get('os_family', '') == 'FreeBSD' else '/etc/postgresql/' ~ postgres_version ~ '/' ~ postgres_cluster }}"
+postgres_socket_dir: "{{ '' if ansible_facts.get('os_family', '') == 'FreeBSD' else '/var/run/postgresql' }}"
+# Existing local server identity and paths, shared with postgres_config.
+postgres_os_user: postgres
+postgres_admin_login_user: '{{ postgres_os_user }}'
+# null inherits the play/inventory method; optional override for SQL account access.
+postgres_admin_become_method: null
+postgres_config_file: '{{ postgres_config_dir }}/postgresql.conf'
+postgres_hba_file: '{{ postgres_config_dir }}/pg_hba.conf'
+postgres_users: []
+postgres_memberships: []
+postgres_databases: []
+postgres_schemas: []
+postgres_grants: []
+postgres_default_privileges: []
+postgres_allow_superuser_management: false
+
+# Opt in explicitly. Only this role's marked HBA block is managed.
+postgres_admin_manage_hba: false
+postgres_hba: []
+postgres_local_hba: []
+postgres_tls_enabled: false
+
+# Optional existing membership-gated PgBouncer lookup contract.
+postgres_pgbouncer_lookup_enabled: false
+postgres_pgbouncer_lookup_database: ''
+postgres_pgbouncer_lookup_schema: ''
+postgres_pgbouncer_lookup_function: ''
+postgres_pgbouncer_lookup_auth_user: ''
+postgres_pgbouncer_lookup_gate_role: ''
+postgres_pgbouncer_lookup_owner_role: ''
+postgres_pgbouncer_lookup_excluded_roles: []
+postgres_replication_user: krisx_replication
+

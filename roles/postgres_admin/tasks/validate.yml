@@ -1,0 +1,40 @@
+---
+- name: Require supported FreeBSD host version when selected
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.get('distribution_version', '0').split('.')[0] | int >= 15
+    fail_msg: postgres_admin requires FreeBSD 15 or later; it only manages an existing local PostgreSQL server.
+  when: ansible_facts.get('os_family', '') == 'FreeBSD'
+
+- name: Require safe cluster paths and explicit boolean controls
+  ansible.builtin.assert:
+    that:
+      - not ansible_check_mode
+      - postgres_data_dir is string and postgres_data_dir is match('^/[^\r\n]+$')
+      - postgres_config_dir is string and postgres_config_dir is match('^/[^\r\n]+$')
+      - postgres_config_file is string and postgres_config_file is match('^/[^\r\n]+$')
+      - postgres_hba_file is string and postgres_hba_file is match('^/[^\r\n]+$')
+      - postgres_os_user is string and postgres_os_user is match('^[a-z_][a-z0-9_-]*$')
+      - postgres_admin_login_user is string and postgres_admin_login_user is match('^[a-z_][a-z0-9_]{0,62}$')
+      - not postgres_admin_manage_hba or postgres_os_user == postgres_admin_login_user
+      - postgres_socket_dir is string and postgres_socket_dir is match('^/[^\r\n]+$')
+      - postgres_port | int > 0 and postgres_port | int < 65536
+      - postgres_admin_manage_hba is boolean
+      - postgres_tls_enabled is boolean
+      - postgres_allow_superuser_management is boolean
+    fail_msg: Use explicit local cluster paths, valid local OS/DB accounts, a valid port and booleans. Managed peer HBA requires identical OS and DB administrator names. Administration cannot run in check mode.
+
+- name: Validate complete SQL declarations before any mutation
+  ansible.builtin.assert:
+    that:
+      - postgres_users | krisx.ops.postgres_admin_role_contract(postgres_memberships, postgres_databases, postgres_schemas, postgres_grants, postgres_default_privileges)
+      - postgres_users | krisx.ops.postgres_admin_role_lookup_dependencies(postgres_databases, postgres_pgbouncer_lookup_enabled, postgres_pgbouncer_lookup_database, postgres_pgbouncer_lookup_auth_user, postgres_pgbouncer_lookup_gate_role, postgres_pgbouncer_lookup_owner_role)
+      - postgres_pgbouncer_lookup_enabled | krisx.ops.postgres_admin_role_lookup_contract(postgres_pgbouncer_lookup_database, postgres_pgbouncer_lookup_schema, postgres_pgbouncer_lookup_function, postgres_pgbouncer_lookup_auth_user, postgres_pgbouncer_lookup_gate_role, postgres_pgbouncer_lookup_owner_role, postgres_pgbouncer_lookup_excluded_roles, postgres_replication_user)
+  no_log: true
+
+- name: Validate HBA declarations before any SQL or file changes
+  ansible.builtin.assert:
+    that:
+      - postgres_hba | krisx.ops.postgres_admin_role_hba_contract
+      - postgres_local_hba | krisx.ops.postgres_admin_role_local_hba_contract
+

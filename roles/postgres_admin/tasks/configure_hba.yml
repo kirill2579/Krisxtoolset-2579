@@ -1,0 +1,167 @@
+---
+- name: Validate declarations even when explicitly invoked through tasks_from
+  ansible.builtin.import_tasks: validate.yml
+
+- name: Require explicit HBA management
+  ansible.builtin.assert:
+    that: postgres_admin_manage_hba is sameas true
+
+- name: Verify the selected cluster before HBA configuration
+  ansible.builtin.import_tasks: probe.yml
+
+- name: Read the active HBA path and postmaster lifetime before changes
+  community.postgresql.postgresql_query:
+    login_unix_socket: '{{ postgres_socket_dir }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    login_port: '{{ postgres_port }}'
+    login_db: postgres
+    query: >-
+      SELECT current_setting('hba_file') AS hba_file,
+      pg_postmaster_start_time()::text AS started_at,
+      pg_conf_load_time()::text AS loaded_at
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+  register: _postgres_hba_before
+  changed_when: false
+
+- name: Require the running server to use the managed HBA file
+  ansible.builtin.assert:
+    that: _postgres_hba_before.query_result[0].hba_file == postgres_hba_file
+    fail_msg: The running server does not use the managed HBA path. No files were changed.
+
+- name: Inspect the original HBA file metadata
+  ansible.builtin.stat:
+    path: '{{ postgres_hba_file }}'
+    follow: false
+  register: _postgres_hba_stat
+
+- name: Require an existing regular HBA file for atomic rollback
+  ansible.builtin.assert:
+    that:
+      - _postgres_hba_stat.stat.exists
+      - _postgres_hba_stat.stat.isreg | default(false)
+    fail_msg: HBA-only configuration requires an existing regular pg_hba.conf, not a symlink.
+
+- name: Preserve only the current HBA file for rollback
+  ansible.builtin.slurp:
+    src: '{{ postgres_hba_file }}'
+  register: _postgres_hba_previous
+
+- name: Initialize HBA rollout boundaries for this invocation
+  ansible.builtin.set_fact:
+    _postgres_hba_written: {changed: false}
+    _postgres_hba_reload_attempted: false
+
+- name: Apply and verify HBA without restarting PostgreSQL
+  block:
+    - name: Atomically update only this role's HBA block
+      ansible.builtin.blockinfile:
+        marker: '# {mark} KRISX POSTGRES_ADMIN'
+        insertbefore: BOF
+        block: "{{ lookup('ansible.builtin.template', 'pg_hba_block.conf.j2') }}"
+        path: '{{ postgres_hba_file }}'
+        unsafe_writes: false
+      register: _postgres_hba_written
+
+    - name: Parse the candidate HBA with the running PostgreSQL server
+      community.postgresql.postgresql_query:
+        login_unix_socket: '{{ postgres_socket_dir }}'
+        login_user: '{{ postgres_admin_login_user }}'
+        login_port: '{{ postgres_port }}'
+        login_db: postgres
+        query: SELECT line_number, error FROM pg_hba_file_rules WHERE error IS NOT NULL
+      become: true
+      become_user: '{{ postgres_os_user }}'
+      become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+      register: _postgres_hba_errors
+      changed_when: false
+
+    - name: Reject invalid HBA before sending any reload signal
+      ansible.builtin.assert:
+        that: _postgres_hba_errors.query_result | length == 0
+        fail_msg: PostgreSQL rejected the candidate HBA. Restoring the original file without reload.
+
+    # PostgreSQL exposes parsed on-disk HBA, not a comparable active rule set.
+    # Reload even when this run did not write: a prior run may have stopped
+    # after its atomic write and before its reload.
+    - name: Record the reload boundary before signaling PostgreSQL
+      ansible.builtin.set_fact:
+        _postgres_hba_reload_attempted: true
+
+    - name: Reload the explicitly managed HBA even after an interrupted prior write
+      community.postgresql.postgresql_query:
+        login_unix_socket: '{{ postgres_socket_dir }}'
+        login_user: '{{ postgres_admin_login_user }}'
+        login_port: '{{ postgres_port }}'
+        login_db: postgres
+        query: SELECT pg_reload_conf() AS signaled
+      become: true
+      become_user: '{{ postgres_os_user }}'
+      become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+      register: _postgres_hba_reload
+      changed_when: true
+      failed_when: not (_postgres_hba_reload.query_result[0].signaled | bool)
+
+    - name: Observe reload processing without a postmaster restart
+      community.postgresql.postgresql_query:
+        login_unix_socket: '{{ postgres_socket_dir }}'
+        login_user: '{{ postgres_admin_login_user }}'
+        login_port: '{{ postgres_port }}'
+        login_db: postgres
+        query: >-
+          SELECT pg_conf_load_time() > %(loaded_at)s::timestamptz AS reloaded,
+          pg_postmaster_start_time() = %(started_at)s::timestamptz AS same_postmaster,
+          NOT EXISTS (SELECT 1 FROM pg_hba_file_rules WHERE error IS NOT NULL) AS hba_valid
+        named_args:
+          loaded_at: '{{ _postgres_hba_before.query_result[0].loaded_at }}'
+          started_at: '{{ _postgres_hba_before.query_result[0].started_at }}'
+      become: true
+      become_user: '{{ postgres_os_user }}'
+      become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+      register: _postgres_hba_after
+      changed_when: false
+      until: >-
+        _postgres_hba_after.query_result[0].reloaded | bool and
+        _postgres_hba_after.query_result[0].same_postmaster | bool and
+        _postgres_hba_after.query_result[0].hba_valid | bool
+      retries: 10
+      delay: 1
+
+    - name: Recheck the selected cluster after HBA configuration
+      ansible.builtin.include_tasks: probe.yml
+  rescue:
+    - name: Atomically restore the original HBA content and metadata
+      ansible.builtin.copy:
+        content: '{{ _postgres_hba_previous.content | b64decode }}'
+        dest: '{{ postgres_hba_file }}'
+        owner: '{{ _postgres_hba_stat.stat.uid }}'
+        group: '{{ _postgres_hba_stat.stat.gid }}'
+        mode: '{{ _postgres_hba_stat.stat.mode }}'
+        unsafe_writes: false
+      no_log: true
+      when: _postgres_hba_written.changed | default(false)
+
+    - name: Reload the restored HBA only if a candidate reload was attempted
+      community.postgresql.postgresql_query:
+        login_unix_socket: '{{ postgres_socket_dir }}'
+        login_user: '{{ postgres_admin_login_user }}'
+        login_port: '{{ postgres_port }}'
+        login_db: postgres
+        query: SELECT pg_reload_conf() AS signaled
+      become: true
+      become_user: '{{ postgres_os_user }}'
+      become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+      register: _postgres_hba_rollback_reload
+      changed_when: true
+      failed_when: not (_postgres_hba_rollback_reload.query_result[0].signaled | bool)
+      when: _postgres_hba_reload_attempted
+
+    - name: Fail explicitly after HBA rollback without restarting
+      ansible.builtin.fail:
+        msg: >-
+          HBA configuration failed. The original file was restored if changed;
+          a recovery reload was signaled only if the candidate reload was attempted.
+          No restart was performed. Inspect PostgreSQL logs and status before retrying;
+          reload signaling alone does not prove recovery or client access.
+

@@ -1,0 +1,34 @@
+---
+- name: Inspect the selected local PostgreSQL server without changing it
+  community.postgresql.postgresql_query:
+    login_unix_socket: '{{ postgres_socket_dir }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    login_port: '{{ postgres_port }}'
+    login_db: postgres
+    query: >-
+      SELECT current_setting('data_directory') AS data_directory,
+      current_setting('config_file') AS config_file,
+      current_setting('server_version_num')::integer / 10000 AS server_major,
+      current_setting('hba_file') AS hba_file,
+      current_setting('password_encryption') AS password_encryption,
+      current_setting('ssl') AS ssl,
+      pg_is_in_recovery() AS in_recovery, current_user AS current_user
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+  register: _postgres_admin_live
+  changed_when: false
+
+- name: Require the explicitly selected data directory and local administrator
+  ansible.builtin.assert:
+    that:
+      - _postgres_admin_live.query_result | length == 1
+      - _postgres_admin_live.query_result[0].data_directory == postgres_data_dir
+      - _postgres_admin_live.query_result[0].config_file == postgres_config_file
+      - _postgres_admin_live.query_result[0].server_major | string == postgres_version | string
+      - _postgres_admin_live.query_result[0].current_user == postgres_admin_login_user
+      - _postgres_admin_live.query_result[0].password_encryption == 'scram-sha-256'
+      - not postgres_admin_manage_hba or _postgres_admin_live.query_result[0].hba_file == postgres_hba_file
+      - not (postgres_admin_manage_hba and postgres_tls_enabled) or _postgres_admin_live.query_result[0].ssl == 'on'
+    fail_msg: The local server does not match the explicitly configured cluster, SCRAM or HBA/TLS settings. Nothing was changed by this probe.
+

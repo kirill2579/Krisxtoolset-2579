@@ -1,0 +1,81 @@
+---
+- name: Verify default-privilege creator and grantee roles exist
+  community.postgresql.postgresql_query:
+    login_unix_socket: '{{ postgres_socket_dir }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    login_port: '{{ postgres_port }}'
+    login_db: '{{ postgres_default_grant.database }}'
+    query: >-
+      SELECT requested.name FROM
+      unnest(string_to_array(%(creators)s || ',' || %(grantees)s, ',')) AS requested(name)
+      LEFT JOIN pg_roles r ON r.rolname = requested.name WHERE r.oid IS NULL
+      UNION ALL SELECT 'schema:' || %(schema)s
+      WHERE NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = %(schema)s)
+    named_args:
+      creators: '{{ postgres_default_grant.creator_roles }}'
+      grantees: '{{ postgres_default_grant.roles }}'
+      schema: '{{ postgres_default_grant.schema }}'
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+  changed_when: false
+  register: _postgres_missing_default_roles
+
+- name: Reject unknown roles before preparing grants
+  ansible.builtin.assert:
+    that: _postgres_missing_default_roles.query_result | length == 0
+    fail_msg: All default-privilege creators, grantees and the target schema must already exist.
+
+- name: Prepare only missing additive default privileges with server-side identifier quoting
+  community.postgresql.postgresql_query:
+    login_unix_socket: '{{ postgres_socket_dir }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    login_port: '{{ postgres_port }}'
+    login_db: '{{ postgres_default_grant.database }}'
+    query: >-
+      WITH requested AS (
+        SELECT creator.oid AS creator_oid, creator.rolname AS creator,
+               grantee.oid AS grantee_oid, grantee.rolname AS grantee,
+               namespace.oid AS schema_oid, namespace.nspname AS schema,
+               privilege.name AS privilege,
+               CASE %(objects)s WHEN 'TABLES' THEN 'r' WHEN 'SEQUENCES' THEN 'S'
+                    WHEN 'FUNCTIONS' THEN 'f' END AS object_code
+        FROM pg_roles creator CROSS JOIN pg_roles grantee CROSS JOIN pg_namespace namespace
+        CROSS JOIN unnest(string_to_array(%(privileges)s, ',')) AS privilege(name)
+        WHERE creator.rolname = ANY(string_to_array(%(creators)s, ','))
+          AND grantee.rolname = ANY(string_to_array(%(grantees)s, ','))
+          AND namespace.nspname = %(schema)s
+      )
+      SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %%I IN SCHEMA %%I GRANT %%s ON %%s TO %%I',
+                    creator, schema, string_agg(privilege, ', ' ORDER BY privilege), %(objects)s, grantee) AS statement
+      FROM requested q WHERE NOT EXISTS (
+        SELECT 1 FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+        WHERE d.defaclrole = q.creator_oid AND d.defaclnamespace = q.schema_oid
+          AND d.defaclobjtype::text = q.object_code AND a.grantee = q.grantee_oid
+          AND a.privilege_type = q.privilege
+      ) GROUP BY creator, schema, grantee
+    named_args:
+      creators: '{{ postgres_default_grant.creator_roles }}'
+      grantees: '{{ postgres_default_grant.roles }}'
+      schema: '{{ postgres_default_grant.schema }}'
+      objects: '{{ postgres_default_grant.objects }}'
+      privileges: '{{ postgres_default_grant.privileges }}'
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+  changed_when: false
+  register: _postgres_default_statements
+
+- name: Apply only newly requested default privileges
+  community.postgresql.postgresql_query:
+    login_unix_socket: '{{ postgres_socket_dir }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    login_port: '{{ postgres_port }}'
+    login_db: '{{ postgres_default_grant.database }}'
+    query: '{{ _postgres_default_statements.query_result | map(attribute="statement") | list }}'
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+  when: _postgres_default_statements.query_result | length > 0
+  changed_when: true
+

@@ -1,0 +1,26 @@
+---
+- name: Validate explicit administration settings before connecting
+  ansible.builtin.import_tasks: validate.yml
+
+- name: Run explicitly requested PostgreSQL administration
+  when: >-
+    postgres_admin_manage_hba or postgres_pgbouncer_lookup_enabled or
+    (postgres_users | length > 0) or (postgres_memberships | length > 0) or
+    (postgres_databases | length > 0) or (postgres_schemas | length > 0) or
+    (postgres_grants | length > 0) or (postgres_default_privileges | length > 0)
+  block:
+    - name: Verify the selected running cluster
+      ansible.builtin.import_tasks: probe.yml
+
+    - name: Skip replicated SQL changes on a standby
+      ansible.builtin.debug:
+        msg: This server is a standby. SQL administration is skipped; requested HBA changes remain local.
+      when: _postgres_admin_live.query_result[0].in_recovery | bool
+
+    - name: Apply explicitly declared SQL changes on the primary
+      ansible.builtin.include_tasks: admin_primary.yml
+      when: not (_postgres_admin_live.query_result[0].in_recovery | bool)
+
+    - name: Configure only the explicitly enabled HBA block
+      ansible.builtin.include_tasks: configure_hba.yml
+      when: postgres_admin_manage_hba

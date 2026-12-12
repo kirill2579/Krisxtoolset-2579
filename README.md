@@ -15,6 +15,7 @@ managed Linux hosts with Python and the privileges needed by each role.
 | `krisx.ops.nginx_proxy` | Dedicated HTTP reverse proxy on Ubuntu 24.04 with named upstreams, optional TLS, and proxy error pages. See the [role guide](roles/nginx_proxy/README.md). |
 | `krisx.ops.nginx_proxy_acme` | Issue and renew Let's Encrypt certificates for a dedicated Nginx proxy using HTTP-01. See the [role guide](roles/nginx_proxy_acme/README.md). |
 | `krisx.ops.postgres` | Explicit PostgreSQL 18 lifecycle on Ubuntu 24.04 with systemd. Default action validates without changes. See the [role guide](roles/postgres/README.md). |
+| `krisx.ops.postgres_admin` | SQL administration for an existing PostgreSQL cluster, including distro `18/main`. Does not install, bootstrap or manage replication. See the [role guide](roles/postgres_admin/README.md). |
 | `krisx.ops.redis` | Configure standalone distro Redis on Ubuntu 24.04 with systemd; loopback by default, explicit authenticated private listener supported. See the [role guide](roles/redis/README.md) and [standalone example](examples/redis.yml). |
 | `krisx.ops.mongodb` | **Experimental:** MongoDB 7.0, exactly three Ubuntu 22.04 amd64 nodes with AVX and caller-supplied TLS and secrets. Not a single-node installer and not for Ubuntu 24.04. |
 | `krisx.ops.pkg_repo` | Manage explicit APT repositories with scoped signing keys and required key checksums. |
@@ -26,7 +27,7 @@ Run these commands from the repository root:
 
 ```sh
 ansible-galaxy collection build
-ansible-galaxy collection install ./krisx-ops-0.1.5.tar.gz
+ansible-galaxy collection install ./krisx-ops-0.1.6.tar.gz
 ```
 
 Ansible installs the declared `ansible.posix`, `community.general` and

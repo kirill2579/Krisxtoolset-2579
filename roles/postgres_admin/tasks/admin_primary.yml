@@ -1,0 +1,176 @@
+---
+- name: Validate declarations even when explicitly invoked through tasks_from
+  ansible.builtin.import_tasks: validate.yml
+
+- name: Verify the live primary before administration
+  ansible.builtin.import_tasks: probe.yml
+
+- name: Refuse SQL administration on a standby
+  ansible.builtin.assert:
+    that: not (_postgres_admin_live.query_result[0].in_recovery | bool)
+
+- name: Read existing role names without credentials
+  community.postgresql.postgresql_query:
+    login_unix_socket: '{{ postgres_socket_dir }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    login_port: '{{ postgres_port }}'
+    login_db: postgres
+    query: SELECT rolname FROM pg_catalog.pg_roles
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+  register: _postgres_admin_roles
+  changed_when: false
+
+- name: Read existing database names without changing ownership
+  community.postgresql.postgresql_query:
+    login_unix_socket: '{{ postgres_socket_dir }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    login_port: '{{ postgres_port }}'
+    login_db: postgres
+    query: SELECT datname FROM pg_catalog.pg_database
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+  register: _postgres_admin_databases
+  changed_when: false
+
+- name: Plan creation and explicit deletion before any SQL mutation
+  ansible.builtin.set_fact:
+    _postgres_admin_plan: >-
+      {{ postgres_users | krisx.ops.postgres_admin_role_plan(postgres_databases, postgres_memberships,
+      _postgres_admin_roles.query_result | map(attribute='rolname') | list,
+      _postgres_admin_databases.query_result | map(attribute='datname') | list,
+      postgres_allow_superuser_management) }}
+  no_log: true
+
+# Plain CREATE, never an upsert: concurrent creation fails rather than altering
+# an object that appeared after the catalog snapshot. Existing PRESENT is skipped.
+- name: Create only missing roles without updating existing attributes or passwords
+  ansible.builtin.include_tasks: create_user.yml
+  loop: '{{ _postgres_admin_plan.create_users }}'
+  loop_control:
+    label: '{{ item.name }}'
+  no_log: true
+
+- name: Update only explicitly requested attributes of existing roles
+  ansible.builtin.include_tasks: update_user.yml
+  loop: '{{ _postgres_admin_plan.update_users }}'
+  loop_control:
+    label: '{{ item.name }}'
+  no_log: true
+
+- name: Revoke only explicitly named memberships
+  community.postgresql.postgresql_membership:
+    login_unix_socket: '{{ postgres_socket_dir }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    login_port: '{{ postgres_port }}'
+    login_db: postgres
+    groups: '{{ item.groups }}'
+    target_roles: '{{ item.members }}'
+    state: absent
+    trust_input: false
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+  loop: '{{ _postgres_admin_plan.revoke_memberships }}'
+
+# No FORCE, connection termination, DROP OWNED, REASSIGN OWNED or CASCADE.
+- name: Drop explicitly absent databases before their owner roles
+  community.postgresql.postgresql_query:
+    login_unix_socket: '{{ postgres_socket_dir }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    login_port: '{{ postgres_port }}'
+    login_db: postgres
+    autocommit: true
+    query: 'DROP DATABASE IF EXISTS "{{ item.name }}"'
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+  loop: '{{ _postgres_admin_plan.drop_databases }}'
+
+- name: Drop explicitly absent roles subject to native PostgreSQL dependencies
+  community.postgresql.postgresql_query:
+    login_unix_socket: '{{ postgres_socket_dir }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    login_port: '{{ postgres_port }}'
+    login_db: postgres
+    query: 'DROP ROLE IF EXISTS "{{ item.name }}"'
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+  loop: '{{ _postgres_admin_plan.drop_users }}'
+
+- name: Create only missing databases without altering existing owner or encoding
+  community.postgresql.postgresql_query:
+    login_unix_socket: '{{ postgres_socket_dir }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    login_port: '{{ postgres_port }}'
+    login_db: postgres
+    autocommit: true
+    query: 'CREATE DATABASE "{{ item.name }}" OWNER "{{ item.owner }}" ENCODING %(database_encoding)s'
+    named_args:
+      database_encoding: '{{ item.encoding | default("UTF8") }}'
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+  loop: '{{ _postgres_admin_plan.create_databases }}'
+
+- name: Provision the explicitly enabled PgBouncer lookup before memberships need its gate
+  ansible.builtin.include_tasks: pgbouncer_lookup.yml
+  when: postgres_pgbouncer_lookup_enabled
+
+- name: Grant only explicitly named memberships without purging unrelated edges
+  community.postgresql.postgresql_membership:
+    login_unix_socket: '{{ postgres_socket_dir }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    login_port: '{{ postgres_port }}'
+    login_db: postgres
+    groups: '{{ item.groups }}'
+    target_roles: '{{ item.members }}'
+    state: present
+    trust_input: false
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+  loop: '{{ _postgres_admin_plan.grant_memberships }}'
+
+- name: Create explicit application schemas
+  community.postgresql.postgresql_schema:
+    login_unix_socket: '{{ postgres_socket_dir }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    login_port: '{{ postgres_port }}'
+    login_db: '{{ item.database }}'
+    name: '{{ item.name }}'
+    owner: '{{ item.owner }}'
+    state: present
+    trust_input: false
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+  loop: '{{ postgres_schemas }}'
+
+- name: Grant explicit current-object privileges
+  community.postgresql.postgresql_privs:
+    login_unix_socket: '{{ postgres_socket_dir }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    login_port: '{{ postgres_port }}'
+    login_db: '{{ item.database }}'
+    type: '{{ item.type }}'
+    objs: '{{ item.objects }}'
+    schema: '{{ item.schema | default(omit) }}'
+    roles: '{{ item.roles }}'
+    privs: '{{ item.privileges }}'
+    state: present
+    trust_input: false
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+  loop: '{{ postgres_grants }}'
+
+- name: Add future-object privileges without revoking existing grants
+  ansible.builtin.include_tasks: default_privileges.yml
+  loop: '{{ postgres_default_privileges }}'
+  loop_control:
+    loop_var: postgres_default_grant
+

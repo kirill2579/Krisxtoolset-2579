@@ -1,0 +1,6 @@
+---
+- name: Administer the existing PostgreSQL cluster
+  hosts: postgres_hosts
+  gather_facts: true
+  roles:
+    - role: krisx.ops.postgres_admin

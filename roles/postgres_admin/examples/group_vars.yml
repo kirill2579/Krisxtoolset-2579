@@ -1,0 +1,63 @@
+---
+# Copy the declarations you need into group_vars/<your_database_group>/postgres.yml.
+# This file is an example, not loaded automatically.
+ansible_become: true
+postgres_version: '18'
+postgres_cluster: main
+postgres_port: 5432
+postgres_socket_dir: /var/run/postgresql
+postgres_data_dir: /var/lib/postgresql/18/main
+postgres_config_dir: /etc/postgresql/18/main
+
+postgres_users:
+  - name: app_owner
+    flags: NOLOGIN
+  - name: app_login
+    flags: LOGIN
+    password: '{{ vault_app_database_password }}'
+  - name: app_readonly
+    flags: NOLOGIN
+postgres_databases:
+  - name: appdb
+    owner: app_owner
+postgres_memberships:
+  - groups: [app_readonly]
+    members: [app_login]
+postgres_schemas:
+  - database: appdb
+    name: app
+    owner: app_owner
+postgres_grants:
+  - database: appdb
+    type: database
+    objects: appdb
+    roles: app_readonly
+    privileges: CONNECT
+  - database: appdb
+    type: schema
+    objects: app
+    roles: app_readonly
+    privileges: USAGE
+postgres_default_privileges:
+  - database: appdb
+    schema: app
+    creator_roles: app_owner
+    roles: app_readonly
+    objects: TABLES
+    privileges: SELECT
+
+# Review precedence: these are inserted above existing rules, never replacing them.
+postgres_admin_manage_hba: false
+postgres_tls_enabled: false  # Enable after PostgreSQL TLS is configured separately.
+postgres_hba:
+  - database: appdb
+    user: app_login
+    address: 192.0.2.10/32
+postgres_local_hba: []
+
+# Optional explicit account update example. Do not repeat a name in postgres_users.
+# postgres_users:
+#   - name: app_login
+#     state: update
+#     password: '{{ vault_app_database_password }}'
+#     valid_until: '2030-01-01T00:00:00Z'

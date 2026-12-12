@@ -1,0 +1,48 @@
+---
+# Keep these guards even for a direct tasks_from invocation.
+- name: Require an explicit primary admin operation for lookup provisioning
+  ansible.builtin.assert:
+    that:
+      - postgres_pgbouncer_lookup_enabled is sameas true
+      - not ansible_check_mode
+
+- name: Recheck the live primary identity before lookup SQL
+  ansible.builtin.import_tasks: probe.yml
+
+- name: Verify the server is still a primary
+  ansible.builtin.assert:
+    that: not (_postgres_admin_live.query_result[0].in_recovery | bool)
+
+- name: Validate the complete lookup contract before rendering SQL
+  ansible.builtin.assert:
+    that: >-
+      postgres_pgbouncer_lookup_enabled | krisx.ops.postgres_admin_role_lookup_contract(
+      postgres_pgbouncer_lookup_database, postgres_pgbouncer_lookup_schema,
+      postgres_pgbouncer_lookup_function, postgres_pgbouncer_lookup_auth_user,
+      postgres_pgbouncer_lookup_gate_role, postgres_pgbouncer_lookup_owner_role,
+      postgres_pgbouncer_lookup_excluded_roles, postgres_replication_user)
+
+- name: Reject lookup dependencies explicitly declared absent even on direct entry
+  ansible.builtin.assert:
+    that: >-
+      postgres_users | krisx.ops.postgres_admin_role_lookup_dependencies(postgres_databases,
+      postgres_pgbouncer_lookup_enabled, postgres_pgbouncer_lookup_database,
+      postgres_pgbouncer_lookup_auth_user, postgres_pgbouncer_lookup_gate_role,
+      postgres_pgbouncer_lookup_owner_role)
+  no_log: true
+
+- name: Atomically provision a restricted membership-gated credential lookup
+  community.postgresql.postgresql_query:
+    login_unix_socket: '{{ postgres_socket_dir }}'
+    login_user: '{{ postgres_admin_login_user }}'
+    login_port: '{{ postgres_port }}'
+    login_db: '{{ postgres_pgbouncer_lookup_database }}'
+    autocommit: false
+    query: "{{ lookup('ansible.builtin.template', 'pgbouncer_lookup.sql.j2').split('-- LOOKUP_STATEMENT --') }}"
+  become: true
+  become_user: '{{ postgres_os_user }}'
+  become_method: '{{ postgres_admin_become_method | default(omit, true) }}'
+  register: _postgres_pgbouncer_lookup
+  changed_when: _postgres_pgbouncer_lookup.query_result[0].changed | bool
+  no_log: true
+

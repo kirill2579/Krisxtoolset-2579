@@ -1,0 +1,55 @@
+SET LOCAL search_path TO pg_catalog, pg_temp;
+-- ROLE_UPDATE_STATEMENT --
+{% set percent = '%%' if item.password is defined else '%' %}
+{% if item.password is defined %}
+SELECT pg_catalog.set_config('krisx.expected_verifier', %(expected_verifier)s, true),
+       pg_catalog.set_config('krisx.desired_verifier', %(desired_verifier)s, true);
+-- ROLE_UPDATE_STATEMENT --
+{% endif %}
+DO $krisx_update$
+DECLARE
+  existing record;
+  clauses text[] := ARRAY[]::text[];
+{% if item._expiry.kind == 'absolute' %}
+  desired_until timestamptz := '{{ item._expiry.value }}'::timestamptz;
+{% elif item._expiry.kind == 'relative' %}
+  desired_until timestamptz := pg_catalog.clock_timestamp() + pg_catalog.make_interval(secs => {{ item._expiry.seconds }});
+{% endif %}
+BEGIN
+  SELECT * INTO STRICT existing FROM pg_catalog.pg_roles WHERE rolname = '{{ item.name }}';
+{% if item.password is defined %}
+  IF (SELECT rolpassword FROM pg_catalog.pg_authid WHERE oid = existing.oid)
+       IS DISTINCT FROM NULLIF(pg_catalog.current_setting('krisx.expected_verifier'), '') THEN
+    RAISE EXCEPTION 'Role credential changed since password comparison; retry administration';
+  END IF;
+  IF pg_catalog.current_setting('krisx.desired_verifier') <> '' THEN
+    clauses := pg_catalog.array_append(clauses,
+      pg_catalog.format('PASSWORD {{ percent }}L', pg_catalog.current_setting('krisx.desired_verifier')));
+  END IF;
+{% endif %}
+{% set columns = {'LOGIN':'rolcanlogin', 'INHERIT':'rolinherit', 'CREATEDB':'rolcreatedb', 'CREATEROLE':'rolcreaterole', 'SUPERUSER':'rolsuper', 'REPLICATION':'rolreplication', 'BYPASSRLS':'rolbypassrls'} %}
+{% for flag in (item.flags.split(',') if item.flags is defined else []) %}
+{% set negative = flag.startswith('NO') %}
+{% set positive = flag[2:] if negative else flag %}
+  IF existing.{{ columns[positive] }} IS DISTINCT FROM {{ 'false' if negative else 'true' }} THEN
+    clauses := pg_catalog.array_append(clauses, '{{ flag }}');
+  END IF;
+{% endfor %}
+{% if item._expiry.kind != 'none' %}
+  IF existing.rolvaliduntil IS DISTINCT FROM desired_until THEN
+    clauses := pg_catalog.array_append(clauses, pg_catalog.format('VALID UNTIL {{ percent }}L', desired_until));
+  END IF;
+{% endif %}
+{% if item.connection_limit is defined %}
+  IF existing.rolconnlimit IS DISTINCT FROM {{ item.connection_limit }} THEN
+    clauses := pg_catalog.array_append(clauses, 'CONNECTION LIMIT {{ item.connection_limit }}');
+  END IF;
+{% endif %}
+  IF pg_catalog.cardinality(clauses) > 0 THEN
+    EXECUTE pg_catalog.format('ALTER ROLE {{ percent }}I WITH {{ percent }}s', '{{ item.name }}', pg_catalog.array_to_string(clauses, ' '));
+  END IF;
+  PERFORM pg_catalog.set_config('krisx.role_update_changed', (pg_catalog.cardinality(clauses) > 0)::text, true);
+END
+$krisx_update$;
+-- ROLE_UPDATE_STATEMENT --
+SELECT pg_catalog.current_setting('krisx.role_update_changed')::boolean AS changed;
