@@ -1,0 +1,9 @@
+---
+- name: Add service allow rules to existing host firewalls
+  hosts: firewall_hosts
+  become: true
+  gather_facts: true
+  serial: 1
+  roles:
+    - role: krisx.ops.ufw
+      tags: [ufw]

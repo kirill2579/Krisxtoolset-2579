@@ -1,0 +1,67 @@
+---
+- name: Validate the requested UFW state
+  ansible.builtin.assert:
+    that: ufw_state in ['keep', 'disabled']
+    fail_msg: Set ufw_state to keep or disabled.
+
+- name: Validate and normalize the complete list of inbound allow rules
+  ansible.builtin.set_fact:
+    _ufw_rules: "{{ ufw_rules | krisx.ops.ufw_inbound_rules(ufw_allow_any_source) }}"
+  when: ufw_state == 'keep'
+
+- name: Require Ubuntu and gathered facts when managing UFW
+  ansible.builtin.assert:
+    that: ansible_facts.distribution | default('') == 'Ubuntu'
+    fail_msg: Gather facts and use this role on an Ubuntu host with UFW installed.
+  when: ufw_state == 'disabled' or (_ufw_rules | default([]) | length > 0)
+
+- name: Explicitly disable UFW without resetting stored rules
+  community.general.ufw:
+    state: disabled
+  environment:
+    LC_ALL: C
+  when: ufw_state == 'disabled'
+
+- name: Apply explicit rules to an existing active UFW firewall
+  when: ufw_state == 'keep' and (_ufw_rules | length > 0)
+  block:
+    - name: Read the existing UFW state
+      ansible.builtin.command:
+        argv: [/usr/sbin/ufw, status]
+      environment:
+        LC_ALL: C
+      register: _ufw_status
+      changed_when: false
+      check_mode: false
+
+    - name: Refuse to activate or replace a firewall
+      ansible.builtin.assert:
+        that: "'Status: active' in _ufw_status.stdout_lines"
+        fail_msg: UFW is not active. Bootstrap it separately with console access and verify a new SSH session first.
+
+    - name: Read UFW IPv6 configuration when IPv6 rules were requested
+      ansible.builtin.slurp:
+        src: /etc/default/ufw
+      register: _ufw_defaults
+      when: 6 in (_ufw_rules | map(attribute='family') | list)
+
+    - name: Require UFW IPv6 support before any rule is applied
+      ansible.builtin.assert:
+        that: (_ufw_defaults.content | b64decode) is search('(?m)^IPV6=yes[ \t]*$')
+        fail_msg: Enable IPv6 support in the existing UFW configuration before requesting IPv6 rules.
+      when: 6 in (_ufw_rules | map(attribute='family') | list)
+
+    - name: Apply each requested inbound allow rule or exact deletion
+      community.general.ufw:
+        rule: allow
+        direction: in
+        proto: "{{ item.proto }}"
+        from_ip: "{{ item.from }}"
+        to_ip: "{{ item.to }}"
+        to_port: "{{ item.port }}"
+        delete: "{{ item.state == 'absent' }}"
+      environment:
+        LC_ALL: C
+      loop: "{{ _ufw_rules }}"
+      loop_control:
+        label: "{{ item.state }}: {{ item.from }} -> {{ item.to }} {{ item.port }}/{{ item.proto }}"

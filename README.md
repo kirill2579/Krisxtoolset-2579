@@ -22,6 +22,7 @@ managed Linux hosts with Python and the privileges needed by each role.
 | `krisx.ops.mongodb` | **Experimental:** MongoDB 7.0, exactly three Ubuntu 22.04 amd64 nodes with AVX and caller-supplied TLS and secrets. Not a single-node installer and not for Ubuntu 24.04. |
 | `krisx.ops.pkg_repo` | Manage explicit APT repositories with scoped signing keys and required key checksums. |
 | `krisx.ops.pkg_install` | Install explicitly listed packages; an empty list makes no package changes. |
+| `krisx.ops.ufw` | Manage explicit inbound UFW allow rules on Ubuntu, with opt-in disable and no reset. See the [role guide](roles/ufw/README.md). |
 
 ## Install from a checkout
 
@@ -29,7 +30,7 @@ Run these commands from the repository root:
 
 ```sh
 ansible-galaxy collection build
-ansible-galaxy collection install ./krisx-ops-0.1.8.tar.gz
+ansible-galaxy collection install ./krisx-ops-0.1.9.tar.gz
 ```
 
 Ansible installs the declared `ansible.posix`, `community.general` and
