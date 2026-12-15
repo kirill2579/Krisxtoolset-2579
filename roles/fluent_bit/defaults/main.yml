@@ -1,0 +1,15 @@
+---
+fluent_bit_manage_repository: true
+fluent_bit_package_version: ''
+fluent_bit_log_groups: []
+fluent_bit_sources: []
+fluent_bit_s3_bucket: ''
+fluent_bit_s3_endpoint: ''
+fluent_bit_s3_region: us-east-1
+fluent_bit_s3_prefix: logs
+fluent_bit_s3_upload_timeout: 5m
+fluent_bit_s3_total_file_size: 10M
+fluent_bit_s3_buffer_limit: 512M
+fluent_bit_s3_ca_file: ''
+fluent_bit_s3_access_key_id: ''
+fluent_bit_s3_secret_access_key: ''
