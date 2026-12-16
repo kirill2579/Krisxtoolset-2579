@@ -1,0 +1,47 @@
+[SERVICE]
+    Flush          1
+    Grace          30
+    Log_Level      warn
+    HTTP_Server    Off
+{% for source in fluent_bit_sources %}
+
+[INPUT]
+    Name           tail
+    Tag            {{ source.name }}
+    Path           {{ source.paths | join(',') }}
+{% if source.exclude_paths | default([]) %}
+    Exclude_Path   {{ source.exclude_paths | join(',') }}
+{% endif %}
+    DB             /var/lib/krisx-fluent-bit/tail/{{ source.name }}.db
+    DB.Sync        Normal
+    DB.Journal_Mode WAL
+    Read_From_Head {{ 'On' if (source.read_from_head | default(false)) else 'Off' }}
+    Refresh_Interval 5
+    Rotate_Wait    30
+    Mem_Buf_Limit  16M
+    Buffer_Max_Size 256k
+    Skip_Long_Lines On
+    Path_Key       log_file
+{% endfor %}
+
+[OUTPUT]
+    Name           s3
+    Match          *
+    Bucket         {{ fluent_bit_s3_bucket }}
+    Region         {{ fluent_bit_s3_region }}
+{% if fluent_bit_s3_endpoint %}
+    Endpoint       {{ fluent_bit_s3_endpoint }}
+{% endif %}
+    TLS            On
+    TLS.Verify     On
+    TLS.Verify_Hostname On
+{% if fluent_bit_s3_ca_file %}
+    TLS.CA_File    {{ fluent_bit_s3_ca_file }}
+{% endif %}
+    Store_Dir      /var/lib/krisx-fluent-bit/s3
+    Store_Dir_Limit_Size {{ fluent_bit_s3_buffer_limit }}
+    Total_File_Size {{ fluent_bit_s3_total_file_size }}
+    Upload_Timeout {{ fluent_bit_s3_upload_timeout }}
+    Use_Put_Object On
+    Compression    gzip
+    S3_Key_Format  /{{ fluent_bit_s3_prefix }}/{{ inventory_hostname }}/$TAG/%Y/%m/%d/%H%M%S-$UUID.jsonl.gz

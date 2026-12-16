@@ -1,0 +1,7 @@
+---
+- name: Restart Fluent Bit S3 shipper
+  ansible.builtin.systemd_service:
+    name: fluent-bit.service
+    daemon_reload: true
+    state: restarted
+  when: not ansible_check_mode

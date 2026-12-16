@@ -1,0 +1,213 @@
+---
+- name: Validate Fluent Bit platform and inputs
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - ansible_facts.os_family == 'Debian'
+      - ansible_facts.service_mgr == 'systemd'
+      - ansible_facts.distribution in ['Ubuntu', 'Debian']
+      - not fluent_bit_manage_repository or (ansible_facts.distribution_release in ['jammy', 'noble', 'bookworm', 'trixie'])
+      - inventory_hostname is match('^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z')
+      - fluent_bit_package_version is match('^[A-Za-z0-9.+:~_-]*\Z')
+      - fluent_bit_sources is sequence and fluent_bit_sources is not string and fluent_bit_sources is not mapping
+      - fluent_bit_sources | length > 0
+      - fluent_bit_log_groups is sequence and fluent_bit_log_groups is not string and fluent_bit_log_groups is not mapping
+      - fluent_bit_log_groups | reject('match', '^[a-z_][a-z0-9_-]*\Z') | list | length == 0
+      - fluent_bit_s3_bucket is match('^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\Z')
+      - fluent_bit_s3_endpoint == '' or fluent_bit_s3_endpoint is match('^https://[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]{1,5})?\Z')
+      - fluent_bit_s3_region is match('^[a-z0-9][a-z0-9-]{0,62}\Z')
+      - fluent_bit_s3_prefix is match('^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*\Z')
+      - fluent_bit_s3_upload_timeout is match('^[1-9][0-9]{0,3}[smh]\Z')
+      - fluent_bit_s3_total_file_size is match('^[1-9][0-9]{0,2}M\Z')
+      - fluent_bit_s3_buffer_limit is match('^[1-9][0-9]{0,4}M\Z')
+      - fluent_bit_s3_buffer_limit[:-1] | int >= 2 * (fluent_bit_s3_total_file_size[:-1] | int)
+      - fluent_bit_s3_ca_file == '' or fluent_bit_s3_ca_file is match('^/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\Z')
+    fail_msg: 'Supply valid file sources, HTTPS S3 settings, and a buffer at least twice the object target size.'
+
+- name: Validate S3 credentials without logging values
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - fluent_bit_s3_access_key_id is string and fluent_bit_s3_access_key_id is match('^[A-Za-z0-9_+=/@.-]{1,256}\Z')
+      - fluent_bit_s3_secret_access_key is string and fluent_bit_s3_secret_access_key is match('^[A-Za-z0-9_+=/@.-]{1,256}\Z')
+  no_log: true
+
+- name: Validate Tail source names, masks, and options
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - item is mapping
+      - item.name is defined and item.name is match('^[a-z][a-z0-9_-]{0,47}\Z')
+      - item.keys() | difference(['name', 'paths', 'exclude_paths', 'read_from_head']) | length == 0
+      - item.paths is defined and item.paths is sequence and item.paths is not string and item.paths is not mapping
+      - item.paths | length > 0
+      - item.exclude_paths | default([]) is sequence and item.exclude_paths | default([]) is not string and item.exclude_paths | default([]) is not mapping
+      - item.read_from_head is not defined or item.read_from_head is boolean
+      - >-
+        (item.paths + (item.exclude_paths | default([])))
+        | reject('match', '^/(?!.*(?:^|/)\.\.?(?:/|$))[A-Za-z0-9_./*?\[\]-]+\Z') | list | length == 0
+  loop: '{{ fluent_bit_sources }}'
+  loop_control:
+    label: '{{ item.name | default("invalid source") }}'
+
+- name: Reject duplicate source names and identical input masks
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - fluent_bit_sources | map(attribute='name') | unique | length == fluent_bit_sources | length
+      - >-
+        fluent_bit_sources | map(attribute='paths') | flatten | unique(case_sensitive=true) | length ==
+        fluent_bit_sources | map(attribute='paths') | flatten | length
+
+- name: Detect an existing running Fluent Bit service
+  ansible.builtin.command: systemctl is-active fluent-bit.service
+  register: _fluent_bit_active
+  changed_when: false
+  failed_when: _fluent_bit_active.rc not in [0, 3, 4]
+  when: not ansible_check_mode
+
+- name: Check whether the running service is already managed by this role
+  ansible.builtin.stat:
+    path: /etc/systemd/system/fluent-bit.service.d/90-krisx-s3.conf
+  register: _fluent_bit_dropin
+  when: not ansible_check_mode and _fluent_bit_active.rc == 0
+
+- name: Refuse to take over an unrelated running Fluent Bit service
+  ansible.builtin.assert:
+    quiet: true
+    that: _fluent_bit_dropin.stat.isreg | default(false)
+    fail_msg: 'An unrelated Fluent Bit service is running. Migrate it explicitly before applying this role.'
+  when: not ansible_check_mode and _fluent_bit_active.rc == 0
+
+- name: Configure the official scoped APT repository
+  ansible.builtin.include_role:
+    name: krisx.ops.pkg_repo
+  vars:
+    pkg_repo:
+      - name: krisx-fluent-bit
+        uri: 'https://packages.fluentbit.io/{{ ansible_facts.distribution | lower }}/{{ ansible_facts.distribution_release }}'
+        suite: '{{ ansible_facts.distribution_release }}'
+        components: [main]
+        key_url: https://packages.fluentbit.io/fluentbit.key
+        key_checksum: sha256:df248e2d7103ca62cb683c20a077198d0fb0a7f79dbf53a604af0317de3b4711
+  when: fluent_bit_manage_repository and not ansible_check_mode
+
+- name: Install Fluent Bit without starting its package configuration
+  ansible.builtin.apt:
+    name: "fluent-bit{{ '=' ~ fluent_bit_package_version if fluent_bit_package_version else '' }}"
+    state: present
+    policy_rc_d: 101
+  when: not ansible_check_mode
+  notify: Restart Fluent Bit S3 shipper
+
+- name: Require Fluent Bit 4.2 or newer for native config validation
+  ansible.builtin.command: /opt/fluent-bit/bin/fluent-bit --version
+  register: _fluent_bit_version
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Check Fluent Bit version
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - _fluent_bit_version.stdout is search('[0-9]+\.[0-9]+\.[0-9]+')
+      - (_fluent_bit_version.stdout | regex_search('[0-9]+\.[0-9]+\.[0-9]+')) is version('4.2.0', '>=')
+  when: not ansible_check_mode
+
+- name: Create dedicated Fluent Bit group
+  ansible.builtin.group:
+    name: krisx-fluent-bit
+    system: true
+
+- name: Create dedicated Fluent Bit user
+  ansible.builtin.user:
+    name: krisx-fluent-bit
+    group: krisx-fluent-bit
+    groups: '{{ fluent_bit_log_groups | join(",") }}'
+    append: false
+    system: true
+    create_home: false
+    home: /nonexistent
+    shell: /usr/sbin/nologin
+  notify: Restart Fluent Bit S3 shipper
+  when: not ansible_check_mode
+
+- name: Create persistent directories for file offsets and S3 spool
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: directory
+    owner: krisx-fluent-bit
+    group: krisx-fluent-bit
+    mode: '0700'
+  loop:
+    - /var/lib/krisx-fluent-bit
+    - /var/lib/krisx-fluent-bit/tail
+    - /var/lib/krisx-fluent-bit/s3
+  when: not ansible_check_mode
+
+- name: Create configuration and systemd drop-in directories
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - /etc/fluent-bit
+    - /etc/systemd/system/fluent-bit.service.d
+  when: not ansible_check_mode
+
+- name: Install verified Fluent Bit configuration
+  ansible.builtin.template:
+    src: fluent-bit.conf.j2
+    dest: /etc/fluent-bit/krisx-s3.conf
+    owner: root
+    group: root
+    mode: '0644'
+    validate: /opt/fluent-bit/bin/fluent-bit --dry-run -c %s
+  notify: Restart Fluent Bit S3 shipper
+  when: not ansible_check_mode
+
+- name: Store S3 credentials in a root-only service environment file
+  ansible.builtin.template:
+    src: s3.env.j2
+    dest: /etc/fluent-bit/krisx-s3.env
+    owner: root
+    group: root
+    mode: '0600'
+  diff: false
+  no_log: true
+  notify: Restart Fluent Bit S3 shipper
+  when: not ansible_check_mode
+
+- name: Install Fluent Bit service override
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/fluent-bit.service.d/90-krisx-s3.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      [Service]
+      User=krisx-fluent-bit
+      Group=krisx-fluent-bit
+      EnvironmentFile=
+      EnvironmentFile=/etc/fluent-bit/krisx-s3.env
+      UnsetEnvironment=HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy AWS_SESSION_TOKEN
+      UMask=0077
+      NoNewPrivileges=true
+      ProtectSystem=strict
+      ReadWritePaths=/var/lib/krisx-fluent-bit
+      ExecStart=
+      ExecStart=/opt/fluent-bit/bin/fluent-bit -c /etc/fluent-bit/krisx-s3.conf
+  notify: Restart Fluent Bit S3 shipper
+  when: not ansible_check_mode
+
+- name: Load Fluent Bit configuration and credentials before verifying service
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start Fluent Bit
+  ansible.builtin.systemd_service:
+    name: fluent-bit.service
+    state: started
+    enabled: true
+  when: not ansible_check_mode
