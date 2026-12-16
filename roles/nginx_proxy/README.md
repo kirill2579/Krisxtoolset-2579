@@ -73,6 +73,15 @@ takes precedence over the ordinary HTTP redirect and is served locally.
   Nginx-owned headers. This is response header filtering, not access control
   for the request or control over internal Nginx processing of upstream headers.
 
+## Optional Server response header
+
+Set `nginx_proxy_server_header: 'Edge-Gateway'` to replace the Nginx-generated
+`Server` header on both proxied and local HTTP responses, including errors.
+Use one ASCII product token, optionally with a slash for its version. An
+empty value (the default) keeps existing behavior and does not install the
+Ubuntu headers-more module. This setting does not change the upstream
+`response_headers.hide` or ACL policies.
+
 ## Maintenance (per vhost)
 
     maintenance:

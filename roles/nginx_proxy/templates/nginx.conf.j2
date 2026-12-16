@@ -1,5 +1,8 @@
 # {{ ansible_managed }}
 # Dedicated reverse proxy: {{ nginx_proxy_vhost_file }}
+{% if nginx_proxy_server_header %}
+load_module /usr/lib/nginx/modules/ngx_http_headers_more_filter_module.so;
+{% endif %}
 user www-data;
 worker_processes auto;
 pid /run/nginx.pid;
@@ -77,6 +80,9 @@ events {
 {% endmacro %}
 http {
   server_tokens off;
+{% if nginx_proxy_server_header %}
+  more_set_headers 'Server: {{ nginx_proxy_server_header }}';
+{% endif %}
 {% for name, format in _nginx_proxy_plan.log_formats | dictsort %}
   log_format {{ name }} escape={{ format.escape }} {{ format.quoted }};
 {% endfor %}

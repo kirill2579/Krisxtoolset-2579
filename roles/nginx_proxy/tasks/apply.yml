@@ -1,7 +1,9 @@
 ---
 - name: Install nginx without starting the package's default site
   ansible.builtin.apt:
-    name: nginx
+    name: >-
+      {{ ['nginx'] + (['libnginx-mod-http-headers-more-filter']
+          if nginx_proxy_server_header else []) }}
     state: present
     update_cache: true
     cache_valid_time: '{{ nginx_proxy_apt_cache_valid_time }}'

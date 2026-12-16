@@ -13,6 +13,13 @@
       - nginx_proxy_error_pages is boolean
     fail_msg: 'Provide explicit nginx_proxy vhosts and upstreams on a dedicated Ubuntu 24.04/systemd host.'
 
+- name: Validate the optional Server response header
+  ansible.builtin.assert:
+    that:
+      - nginx_proxy_server_header is string
+      - nginx_proxy_server_header is match('^(?:[A-Za-z0-9][A-Za-z0-9._/-]{0,127})?\Z')
+    fail_msg: Provide an empty value or a single safe ASCII Server product token.
+
 - name: Validate the optional ACME challenge root
   ansible.builtin.assert:
     that:

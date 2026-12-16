@@ -13,3 +13,5 @@ nginx_proxy_log_formats: {}
 nginx_proxy_timeouts: {}
 nginx_proxy_header_acls: {}
 nginx_proxy_response_headers: {}
+# Empty preserves the Nginx-generated Server header.
+nginx_proxy_server_header: ''
